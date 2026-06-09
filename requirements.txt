@@ -1,0 +1,16 @@
+fastapi
+uvicorn
+pydantic
+pydantic-ai
+sqlmodel
+openai
+anthropic
+python-dotenv
+websockets
+loguru
+google-generativeai
+ollama
+mcp
+pytest
+
+

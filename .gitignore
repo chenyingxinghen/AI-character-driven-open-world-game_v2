@@ -1,0 +1,9 @@
+/.env
+/.idea
+/.venv
+/data
+/logs
+*/__pycache__/*
+*/*/__pycache__/*
+
+项目原始灵感.txt
