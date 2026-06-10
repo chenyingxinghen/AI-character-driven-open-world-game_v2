@@ -2,8 +2,8 @@
 Memory Service for character memory management.
 Handles storage, retrieval, and decay of character memories.
 """
+import re
 from typing import List, Optional, Dict
-from datetime import datetime, timedelta
 from loguru import logger
 
 from app.models.character import (
@@ -78,27 +78,23 @@ class MemoryService:
         context: str,
         limit: int = 5
     ) -> List[CharacterMemory]:
-        """Get memories relevant to a given context (simple keyword matching for now)."""
-        # Fetch more candidates from DB to filter in memory
-        candidates = self.get_recent_memories(character_id, session_id, limit=20)
-        
-        # Simple relevance scoring based on keyword overlap
-        context_words = set(context.lower().split())
-        
-        def relevance_score(memory: CharacterMemory) -> float:
-            memory_words = set(memory.content.lower().split())
-            overlap = len(context_words & memory_words)
-            return overlap * memory.importance * memory.current_strength
-        
-        scored = [(m, relevance_score(m)) for m in candidates]
-        scored.sort(key=lambda x: x[1], reverse=True)
-        
-        # Reinforce retrieved memories (mock simulation for now, as DB updates would be expensive per read)
-        result = []
-        for memory, score in scored[:limit]:
-            result.append(memory)
-        
-        return result
+        """Get memories relevant to a given context using weighted lexical retrieval."""
+        candidates = self.get_recent_memories(character_id, session_id, limit=max(limit * 4, 20))
+        if not candidates:
+            return []
+
+        context_tokens = self._tokenize(context)
+        scored = [
+            (memory, self._score_memory_relevance(memory, context_tokens))
+            for memory in candidates
+        ]
+        scored.sort(key=lambda item: item[1], reverse=True)
+
+        results = [memory for memory, score in scored if score > 0][:limit]
+        if results:
+            return results
+
+        return candidates[:limit]
     
     def get_memories_about(
         self,
@@ -202,18 +198,72 @@ class MemoryService:
         self,
         character_id: str,
         session_id: str,
-        limit: int = 5
+        limit: int = 5,
+        context: Optional[str] = None,
     ) -> str:
-        """Format recent memories as text for LLM prompt."""
-        memories = self.get_recent_memories(character_id, session_id, limit)
+        """Format the most useful memories as text for an LLM prompt."""
+        if context and context.strip():
+            memories = self.get_relevant_memories(character_id, session_id, context, limit)
+        else:
+            memories = self.get_recent_memories(character_id, session_id, limit)
         if not memories:
             return "No significant memories."
-        
+
         lines = []
         for m in memories:
-            lines.append(f"- [{m.memory_type}] {m.content}")
-        
-        return "\\n".join(lines)
+            markers = [
+                f"type={m.memory_type}",
+                f"importance={m.importance:.2f}",
+                f"strength={m.current_strength:.2f}",
+            ]
+            if m.tags:
+                markers.append(f"tags={', '.join(m.tags[:3])}")
+            lines.append(f"- [{' | '.join(markers)}] {m.content}")
+
+        return "\n".join(lines)
+
+    def build_memory_context(
+        self,
+        character_id: str,
+        session_id: str,
+        current_input: str,
+        limit: int = 5,
+    ) -> str:
+        """Build a compact RAG-style memory context mixing relevant and recent recall."""
+        relevant = self.get_relevant_memories(character_id, session_id, current_input, limit=limit)
+        recent = self.get_recent_memories(character_id, session_id, limit=max(2, limit // 2))
+
+        ordered: List[CharacterMemory] = []
+        seen = set()
+        for memory in relevant + recent:
+            if memory.id in seen:
+                continue
+            ordered.append(memory)
+            seen.add(memory.id)
+            if len(ordered) >= limit:
+                break
+
+        if not ordered:
+            return "No significant memories."
+
+        summary_lines = [
+            "Relevant recalled memories:",
+            self.format_memories_for_prompt(
+                character_id,
+                session_id,
+                limit=limit,
+                context=current_input,
+            ),
+        ]
+
+        emotional_memories = [m for m in ordered if m.emotional_intensity >= 0.7]
+        if emotional_memories:
+            summary_lines.append(
+                "Emotional anchors: "
+                + " ; ".join(memory.content for memory in emotional_memories[:2])
+            )
+
+        return "\n".join(summary_lines)
     
     def format_relationships_for_prompt(
         self,
@@ -233,3 +283,35 @@ class MemoryService:
             )
         
         return "\n".join(lines)
+
+    def _tokenize(self, text: str) -> List[str]:
+        tokens = re.findall(r"\w+", text.lower())
+        return [token for token in tokens if len(token) >= 2]
+
+    def _score_memory_relevance(
+        self,
+        memory: CharacterMemory,
+        context_tokens: List[str],
+    ) -> float:
+        if not context_tokens:
+            return (
+                memory.importance * 0.4
+                + memory.current_strength * 0.4
+                + memory.emotional_intensity * 0.2
+            )
+
+        token_set = set(context_tokens)
+        content_tokens = set(self._tokenize(memory.content))
+        tag_tokens = set(self._tokenize(" ".join(memory.tags)))
+        related_tokens = set(self._tokenize(" ".join(memory.related_character_ids)))
+        overlap = len(token_set & content_tokens)
+        tag_overlap = len(token_set & tag_tokens)
+        related_overlap = len(token_set & related_tokens)
+
+        lexical_score = float(overlap * 3 + tag_overlap * 2 + related_overlap * 2)
+        weighted_memory_score = (
+            memory.importance * 1.5
+            + memory.current_strength * 1.2
+            + memory.emotional_intensity
+        )
+        return lexical_score + weighted_memory_score

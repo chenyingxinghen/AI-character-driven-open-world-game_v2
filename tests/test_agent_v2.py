@@ -4,6 +4,7 @@ from dotenv import load_dotenv
 import sys
 import os
 import unittest
+import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 try:
     from app.agent.core import process_player_input, AgentContext
@@ -16,6 +17,7 @@ env_path = os.path.join(os.path.dirname(__file__), '../../.env')
 load_dotenv(dotenv_path=env_path)
 
 
+@pytest.mark.skip(reason="manual live-agent smoke; run this module directly when needed")
 async def test_agent():
     print("--- Starting Python V2 Agent Test ---")
     

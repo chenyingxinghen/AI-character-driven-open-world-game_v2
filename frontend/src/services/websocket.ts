@@ -1,7 +1,8 @@
 import { useGameStore } from '../store/gameStore';
 import { type WebSocketMessage } from '../types/game';
+import { getWebSocketUrl } from './config';
 
-const WS_URL = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`;
+const WS_URL = getWebSocketUrl();
 
 class GameSocket {
     private ws: WebSocket | null = null;
@@ -214,7 +215,9 @@ class GameSocket {
                         connections: msg.payload.location.connections || [],
                         game_time: msg.payload.game_time || store.worldState?.game_time,
                         weather: msg.payload.weather || store.worldState?.weather || 'Clear',
-                        atmosphere: msg.payload.atmosphere || store.worldState?.atmosphere || 'Neutral'
+                        atmosphere: msg.payload.atmosphere || store.worldState?.atmosphere || 'Neutral',
+                        initialized: msg.payload.initialized !== false,
+                        recovery_note: msg.payload.initialized === false ? msg.payload.reason : undefined
                     });
                 }
                 break;
@@ -265,23 +268,9 @@ class GameSocket {
                 break;
 
             case 'tool_debug_info':
-                store.addMessage({
-                    id: crypto.randomUUID(),
-                    role: 'system',
-                    content: `Tool calls: ${msg.payload.tool_stats?.total_executions || 0}`,
-                    timestamp: Date.now(),
-                    metadata: msg.payload
-                });
                 break;
 
             case 'director_intervention':
-                store.addMessage({
-                    id: crypto.randomUUID(),
-                    role: 'system',
-                    content: `[DIRECTOR] ${msg.payload.intervention?.content || 'Narrative intervention applied.'}`,
-                    timestamp: Date.now(),
-                    metadata: msg.payload.intervention
-                });
                 break;
 
             case 'pong':
@@ -296,6 +285,16 @@ class GameSocket {
                 });
                 // Mark error in pipeline
                 store.updatePipelineStep('intent', 'error', msg.payload.message);
+                break;
+
+            case 'session_load_warning':
+                store.addMessage({
+                    id: crypto.randomUUID(),
+                    role: 'system',
+                    content: `[LOAD WARNING] ${msg.payload.message}`,
+                    timestamp: Date.now(),
+                    metadata: msg.payload
+                });
                 break;
 
             case 'session_recap_generated':

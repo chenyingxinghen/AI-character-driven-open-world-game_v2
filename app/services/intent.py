@@ -50,6 +50,7 @@ class IntentService:
         r"(前往|移动到|走到|进入|回到|返回到|去|到|探索|move to|go to|travel to|enter|return to)",
         re.IGNORECASE,
     )
+    DEICTIC_LOCATION_WORDS = {"这里", "這裡", "这儿", "這兒", "此处", "当前位置", "那里", "那边"}
     OBSERVATION_RE = re.compile(
         r"(观察|看看|看下|环顾|周围|附近|环境|哪里|look around|observe|examine|where am i|what's here)",
         re.IGNORECASE,
@@ -82,6 +83,7 @@ class IntentService:
         r"(说|问|告诉|交谈|对话|聊天|say|ask|tell|talk|speak|chat)",
         re.IGNORECASE,
     )
+    MENU_SELECTION_RE = re.compile(r"^\s*([1-9]|[1-9][0-9])(?:[\.。、：:\)]\s*)?$")
 
     COMPOUND_SPLIT_RE = re.compile(r"(然后|接着|随后|并且|,|，|;|；| and then | then )", re.IGNORECASE)
 
@@ -130,6 +132,7 @@ class IntentService:
             "nearby_characters": [
                 {"id": char.id, "name": char.name} for char in nearby_characters
             ],
+            "recent_menu_options": self._extract_recent_menu_options(world_service, session_id),
         }
 
         if not text:
@@ -141,6 +144,24 @@ class IntentService:
                 is_system_query=True,
                 contextual_hints=["empty"],
                 metadata=base_metadata,
+            )
+
+        menu_selection = self._extract_menu_selection(text)
+        if menu_selection is not None:
+            resolved_option = self._resolve_menu_option(menu_selection, base_metadata["recent_menu_options"])
+            metadata = {
+                **base_metadata,
+                "selection_number": menu_selection,
+                "selected_option": resolved_option,
+                "resolved_input": resolved_option.get("text") if resolved_option else None,
+            }
+            return self._result(
+                text,
+                "selection",
+                "menu_selection",
+                98 if resolved_option else 80,
+                metadata,
+                hints=["menu_selection"],
             )
 
         if self.HELP_RE.search(normalized):
@@ -171,20 +192,59 @@ class IntentService:
                 hints=["character_status"],
             )
 
-        if self.OBSERVATION_RE.search(normalized):
-            return self._result(text, "question", "observation", 85, base_metadata, hints=["observation"])
-
-        if self.MOVEMENT_RE.search(normalized):
+        primary_sub_action = sub_actions[0] if len(sub_actions) > 1 else None
+        if primary_sub_action and primary_sub_action.intent == "movement":
             return self._result(
                 text,
-                "action",
+                primary_sub_action.action_type,
                 "movement",
                 85 if target_location else 65,
                 base_metadata,
                 target_location=target_location,
-                hints=["movement"],
+                hints=["movement", "compound_primary"],
                 is_action_description=True,
+                sub_actions=sub_actions,
             )
+
+        if primary_sub_action and primary_sub_action.intent == "observation":
+            return self._result(
+                text,
+                primary_sub_action.action_type,
+                "observation",
+                85,
+                base_metadata,
+                hints=["observation", "compound_primary"],
+                sub_actions=sub_actions,
+            )
+
+        if primary_sub_action and primary_sub_action.intent == "dialogue":
+            return self._result(
+                text,
+                primary_sub_action.action_type,
+                "dialogue",
+                85 if target_character else 70,
+                base_metadata,
+                target_character=target_character,
+                hints=["dialogue", "compound_primary"],
+                is_direct_speech=True,
+                sub_actions=sub_actions,
+            )
+
+        if target_character and self.DIALOGUE_RE.search(normalized):
+            return self._result(
+                text,
+                "speech",
+                "dialogue",
+                85,
+                base_metadata,
+                target_character=target_character,
+                hints=["dialogue", "target_character"],
+                is_direct_speech=True,
+                sub_actions=sub_actions,
+            )
+
+        if self.OBSERVATION_RE.search(normalized):
+            return self._result(text, "question", "observation", 85, base_metadata, hints=["observation"])
 
         if self.CHARACTER_CREATE_RE.search(normalized):
             creation_target = self._extract_creation_target(text, "character")
@@ -223,6 +283,18 @@ class IntentService:
                 hints=["dialogue"],
                 is_direct_speech=True,
                 sub_actions=sub_actions,
+            )
+
+        if self.MOVEMENT_RE.search(normalized):
+            return self._result(
+                text,
+                "action",
+                "movement",
+                85 if target_location else 65,
+                base_metadata,
+                target_location=target_location,
+                hints=["movement"],
+                is_action_description=True,
             )
 
         if "?" in text or "？" in text:
@@ -306,11 +378,22 @@ class IntentService:
             return None
 
         candidate = match.group(1).strip()
+        candidate = self._trim_compound_tail(candidate)
         candidate = re.sub(r"^(一个|一处|the|a|an)\s*", "", candidate, flags=re.IGNORECASE)
         candidate = re.sub(r"(那里|那边|看看|看一下|。|！|!|？|\?)$", "", candidate).strip()
+        if candidate in self.DEICTIC_LOCATION_WORDS:
+            return None
         if not candidate or len(candidate) > 40:
             return None
         return candidate
+
+    def _trim_compound_tail(self, candidate: str) -> str:
+        parts = [
+            part.strip()
+            for part in self.COMPOUND_SPLIT_RE.split(candidate)
+            if part.strip() and not self.COMPOUND_SPLIT_RE.fullmatch(part.strip())
+        ]
+        return parts[0] if parts else candidate.strip()
 
     def _extract_creation_target(self, text: str, creation_type: str) -> Optional[str]:
         if creation_type == "character":
@@ -376,3 +459,41 @@ class IntentService:
                 )
             )
         return actions
+
+    def _extract_menu_selection(self, text: str) -> Optional[int]:
+        match = self.MENU_SELECTION_RE.match(text)
+        if not match:
+            return None
+        return int(match.group(1))
+
+    def _extract_recent_menu_options(self, world_service: Any, session_id: str) -> List[Dict[str, Any]]:
+        db = getattr(world_service, "db", None)
+        if not db or not hasattr(db, "get_session_events"):
+            return []
+        try:
+            events = db.get_session_events(session_id, limit=8)
+        except Exception:
+            return []
+
+        for event in events:
+            if event.event_type not in {"npc_action", "world_event"}:
+                continue
+            options = self._parse_numbered_options(event.description)
+            if options:
+                return options
+        return []
+
+    def _parse_numbered_options(self, text: str) -> List[Dict[str, Any]]:
+        options = []
+        for line in text.splitlines():
+            stripped = line.strip()
+            match = re.match(r"^([1-9][0-9]?)\s*[\.、:：\)]\s*(.+)$", stripped)
+            if match:
+                options.append({"number": int(match.group(1)), "text": match.group(2).strip()})
+        return options
+
+    def _resolve_menu_option(self, selection_number: int, options: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        for option in options:
+            if option.get("number") == selection_number:
+                return option
+        return None

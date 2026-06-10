@@ -1,5 +1,5 @@
-from datetime import datetime
-from typing import List, Optional, Dict
+from datetime import datetime, timezone
+from typing import List, Optional, Dict, Any
 from loguru import logger
 from pydantic_ai import Agent
 
@@ -15,17 +15,30 @@ from ..services.memory import MemoryService
 from ..services.database import DatabaseService
 from ..services.llm import LLMService
 from ..services.dialogue_guidance import DialogueGuidanceService, DialogueGuidance, GuidanceType
+from ..core.runtime_config import RuntimeConfig
 
 
 class CharacterService:
     """Enhanced Character Service with emotional state and memory management."""
     
-    def __init__(self):
-        self.db = DatabaseService.get_instance()
-        self.memory_service = MemoryService()
-        self.dialogue_guidance_service = DialogueGuidanceService()
+    def __init__(
+        self,
+        db: Optional[DatabaseService] = None,
+        memory_service: Optional[MemoryService] = None,
+        dialogue_guidance_service: Optional[DialogueGuidanceService] = None,
+        world_service: Optional[object] = None,
+    ):
+        self.db = db or DatabaseService.get_instance()
+        self.memory_service = memory_service or MemoryService()
+        self.dialogue_guidance_service = dialogue_guidance_service or DialogueGuidanceService()
+        self.world_service = world_service
         self.archetypes: Dict[str, CharacterArchetype] = {}
         self._initialize_archetypes()
+
+    def configure_dependencies(self, world_service: Optional[object] = None) -> "CharacterService":
+        if world_service is not None:
+            self.world_service = world_service
+        return self
         
     def _initialize_archetypes(self):
         """Initialize character archetypes from V1."""
@@ -109,8 +122,12 @@ class CharacterService:
             char_metadata=char_db.char_metadata or {}
         )
 
-    def get_character(self, char_id: str) -> Optional[Character]:
-        char_db = self.db.get_character_by_id(char_id)
+    def get_character(self, char_id: str, session_id: Optional[str] = None) -> Optional[Character]:
+        char_db = (
+            self.db.get_character_by_id_for_session(char_id, session_id)
+            if session_id
+            else self.db.get_character_by_id(char_id)
+        )
         if not char_db:
             return None
         return Character(
@@ -173,7 +190,7 @@ class CharacterService:
         name: str,
         archetype: str = "villager",
         session_id: str = "default",
-        player_id: str = "player1",
+        player_id: str = RuntimeConfig.defaults.default_user_id,
         location_id: Optional[str] = None,
         context: str = "",
         establish_relationships: bool = True
@@ -186,14 +203,7 @@ class CharacterService:
             
             # 如果没有指定位置，尝试获取当前位置
             if not location_id:
-                try:
-                    from app.state import get_world_service
-                    world_service = get_world_service()
-                    current_loc = await world_service.get_current_location(session_id)
-                    location_id = current_loc.id if current_loc else "town_square"
-                except Exception as e:
-                    logger.warning(f"Could not get current location, defaulting to town_square: {e}")
-                    location_id = "town_square"
+                location_id = await self._resolve_generation_location_id(session_id)
             
             # 获取附近角色名称（仅作为生成上下文，不建立固定关系）
             nearby_chars = self.get_nearby_characters(location_id, session_id)
@@ -225,7 +235,7 @@ class CharacterService:
                 "core_traits": char_data.get("core_traits", []),
                 "appearance": char_data.get("appearance", ""),
                 "identity": char_data.get("player_relationship", {}).get("identity", archetype),
-                "generated_at": datetime.utcnow().isoformat()
+                "generated_at": datetime.now(timezone.utc).isoformat()
             }
             
             # 合并核心性格和身份到描述中
@@ -373,6 +383,23 @@ class CharacterService:
         except Exception as e:
             logger.error(f"Error parsing character response: {e}")
             return None
+
+    async def _resolve_generation_location_id(self, session_id: str) -> str:
+        fallback_location = RuntimeConfig.get_fallback_location_id()
+        if not self.world_service:
+            logger.warning(
+                f"World service unavailable while generating character; defaulting to {fallback_location}"
+            )
+            return fallback_location
+
+        try:
+            current_loc = await self.world_service.get_current_location(session_id)
+            return current_loc.id if current_loc else fallback_location
+        except Exception as e:
+            logger.warning(
+                f"Could not get current location, defaulting to {fallback_location}: {e}"
+            )
+            return fallback_location
     
     
     async def generate_character_response(
@@ -380,10 +407,11 @@ class CharacterService:
         character_id: str,
         player_input: str,
         session_id: str,
-        context: Optional[Dict] = None
+        context: Optional[Dict] = None,
+        persist_effects: bool = True,
     ) -> str:
         """Generate a response from a character with Full Info and Memory."""
-        character = self.get_character(character_id)
+        character = self.get_character(character_id, session_id=session_id)
         state = self.get_character_state(character_id, session_id)
         
         if not character:
@@ -391,12 +419,13 @@ class CharacterService:
         
         if not state:
             state = CharacterState(character_id=character_id)
-            self.db.save_character_state(
-                character_id=character_id,
-                session_id=session_id,
-                emotional_state=state.emotional_state.dict(),
-                current_goals=[]
-            )
+            if persist_effects:
+                self.db.save_character_state(
+                    character_id=character_id,
+                    session_id=session_id,
+                    emotional_state=state.emotional_state.dict(),
+                    current_goals=[]
+                )
         
         # 构建更完整的角色描述 (结合元数据)
         meta = character.char_metadata or {}
@@ -407,7 +436,27 @@ class CharacterService:
             extended_desc += f"\n当前身份：{meta['identity']}"
         
         # 获取相关记忆
-        memories = self.memory_service.format_memories_for_prompt(character_id, session_id)
+        dialogue_context_text = ""
+        recent_dialogue = []
+        session_summary = None
+        latest_recap = None
+        if context:
+            dialogue_context_text = context.get("dialogue_context_text", "") or ""
+            recent_dialogue = context.get("recent_dialogue") or []
+            session_summary = context.get("session_summary")
+            latest_recap = context.get("latest_recap")
+
+        memory_query = "\n".join(
+            part for part in [
+                player_input.strip(),
+                dialogue_context_text.strip(),
+            ] if part
+        )
+        memories = self.memory_service.build_memory_context(
+            character_id,
+            session_id,
+            memory_query,
+        )
         relationships = self.memory_service.format_relationships_for_prompt(character_id, session_id)
         emotion = state.emotional_state.get_dominant_emotion()
         
@@ -422,7 +471,11 @@ class CharacterService:
             goals=', '.join(state.current_goals) if state.current_goals else None,
             memories=memories,
             relationships=relationships,
-            player_input=player_input
+            player_input=player_input,
+            recent_dialogue=recent_dialogue,
+            session_summary=session_summary,
+            latest_recap=latest_recap,
+            last_spoken=state.last_spoken,
         )
 
         try:
@@ -439,25 +492,26 @@ class CharacterService:
             result = await agent.run(prompt)
             response = LLMService.clean_response(result.output)
             
-            # 存储为记忆
-            self.memory_service.store_memory(
-                character_id=character_id,
-                session_id=session_id,
-                content=f"玩家说: {player_input}。我回答了: {response}",
-                memory_type=MemoryType.EPISODIC,
-                importance=0.4,
-                tags=["conversation", "player"]
-            )
-            
-            # 更新状态
-            state.last_spoken = response
-            self.db.save_character_state(
-                character_id=character_id,
-                session_id=session_id,
-                emotional_state=state.emotional_state.dict(),
-                current_goals=state.current_goals,
-                last_spoken=response
-            )
+            if persist_effects:
+                # 存储为记忆
+                self.memory_service.store_memory(
+                    character_id=character_id,
+                    session_id=session_id,
+                    content=f"玩家说: {player_input}。我回答了: {response}",
+                    memory_type=MemoryType.EPISODIC,
+                    importance=0.4,
+                    tags=["conversation", "player"]
+                )
+
+                # 更新状态
+                state.last_spoken = response
+                self.db.save_character_state(
+                    character_id=character_id,
+                    session_id=session_id,
+                    emotional_state=state.emotional_state.dict(),
+                    current_goals=state.current_goals,
+                    last_spoken=response
+                )
             
             return response
             

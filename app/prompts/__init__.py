@@ -6,6 +6,13 @@ from .world import WORLD_BUILDER_SYSTEM_PROMPT, get_location_generation_prompt
 from .dialogue import DIALOGUE_DIRECTOR_SYSTEM_PROMPT, get_dialogue_guidance_prompt
 from .event import EVENT_GENERATOR_SYSTEM_PROMPT, get_event_generation_prompt
 from .dynamic_creation import DYNAMIC_CREATOR_SYSTEM_PROMPT, get_character_generation_prompt
+from .world_lore import WORLD_HISTORIAN_SYSTEM_PROMPT, get_world_lore_generation_prompt
+from .recap import (
+    SESSION_SUMMARY_SYSTEM_PROMPT,
+    SESSION_RECAP_SYSTEM_PROMPT,
+    get_session_summary_prompt,
+    get_session_recap_prompt,
+)
 
 __all__ = [
     "GAME_AGENT_SYSTEM_PROMPT",
@@ -25,4 +32,10 @@ __all__ = [
     "get_event_generation_prompt",
     "DYNAMIC_CREATOR_SYSTEM_PROMPT",
     "get_character_generation_prompt",
+    "WORLD_HISTORIAN_SYSTEM_PROMPT",
+    "get_world_lore_generation_prompt",
+    "SESSION_SUMMARY_SYSTEM_PROMPT",
+    "SESSION_RECAP_SYSTEM_PROMPT",
+    "get_session_summary_prompt",
+    "get_session_recap_prompt",
 ]

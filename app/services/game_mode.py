@@ -97,6 +97,7 @@ class GameModeService:
         intent: IntentClassification,
         session_metadata: Dict[str, Any],
     ) -> GameModePlan:
+        has_story_outline = "story_outline" in session_metadata
         should_use_director = intent.intent not in {
             "system_help",
             "observation",
@@ -114,11 +115,11 @@ class GameModeService:
                 "保持玩家自由，同时用轻量线索维持叙事连贯。",
                 "只有当玩家停滞、偏离严重或剧情节点需要推进时才介入。",
                 "动态创建必须服务于玩家明确意图或当前场景逻辑。",
-            ],
+            ] + (["当前故事大纲尚未就绪，优先维持场景连贯并逐步补齐剧情骨架。"] if not has_story_outline else []),
             metadata={
                 "raw_mode": normalized,
                 "intent": intent.intent,
-                "has_story_outline": "story_outline" in session_metadata,
+                "has_story_outline": has_story_outline,
             },
         )
 
@@ -128,6 +129,7 @@ class GameModeService:
         intent: IntentClassification,
         session_metadata: Dict[str, Any],
     ) -> GameModePlan:
+        has_story_outline = "story_outline" in session_metadata
         return GameModePlan(
             mode="script",
             should_use_director=True,
@@ -140,11 +142,11 @@ class GameModeService:
                 "优先维护故事大纲、章节目标和当前剧情节点。",
                 "允许玩家表达方式自由，但结果应尽量回到当前剧情目标。",
                 "动态创建默认受限，除非玩家明确提出且不会破坏主线结构。",
-            ],
+            ] + (["当前故事大纲缺失，先以保守的场景推进代替强剧情锁定。"] if not has_story_outline else []),
             metadata={
                 "raw_mode": normalized,
                 "intent": intent.intent,
-                "has_story_outline": "story_outline" in session_metadata,
+                "has_story_outline": has_story_outline,
             },
         )
 
@@ -157,6 +159,7 @@ class GameModeService:
         director_service: Any,
         db: Any,
         event_log_service: Any = None,
+        persist: bool = True,
     ) -> GameModeTurnUpdate:
         if plan.mode == "script":
             return self._apply_script_turn(
@@ -167,9 +170,10 @@ class GameModeService:
                 director_service,
                 db,
                 event_log_service,
+                persist,
             )
         if plan.mode == "free":
-            return self._apply_free_turn(plan, intent, input_text, session_id, db, event_log_service)
+            return self._apply_free_turn(plan, intent, input_text, session_id, db, event_log_service, persist)
         return self._apply_guided_turn(plan, intent, input_text, session_id, director_service)
 
     def _apply_script_turn(
@@ -181,12 +185,25 @@ class GameModeService:
         director_service: Any,
         db: Any,
         event_log_service: Any = None,
+        persist: bool = True,
     ) -> GameModeTurnUpdate:
         update = GameModeTurnUpdate(mode=plan.mode)
         if not director_service:
+            if not plan.metadata.get("has_story_outline", True):
+                update.response_suffix = (
+                    "\n\n[剧情装配中] 当前故事大纲尚未就绪。"
+                    "你的行动会先按场景逻辑推进，随后再重新接回主线。"
+                )
+                update.metadata["outline_available"] = False
             return update
 
         active_beats = director_service.get_current_beats(session_id)
+        if not active_beats and not plan.metadata.get("has_story_outline", True):
+            update.response_suffix = (
+                "\n\n[剧情装配中] 当前故事大纲尚未就绪。"
+                "请先通过探索、对话或观察来建立接下来的剧情锚点。"
+            )
+            update.metadata["outline_available"] = False
         all_beats_before = db.get_session_story_beats(session_id, include_completed=True)
         update.story_progress_percent = self._calculate_story_progress(all_beats_before)
         update.deviation_score = self._calculate_script_deviation(intent, input_text, active_beats)
@@ -206,10 +223,15 @@ class GameModeService:
                 break
 
         if matched_beat:
-            completed = director_service.complete_beat(session_id, matched_beat.id)
+            completed = director_service.complete_beat(session_id, matched_beat.id) if persist else matched_beat
             if completed:
-                all_beats_after = db.get_session_story_beats(session_id, include_completed=True)
-                update.story_progress_percent = self._calculate_story_progress(all_beats_after)
+                if persist:
+                    all_beats_after = db.get_session_story_beats(session_id, include_completed=True)
+                    update.story_progress_percent = self._calculate_story_progress(all_beats_after)
+                else:
+                    completed_before = sum(1 for beat in all_beats_before if getattr(beat, "is_completed", False))
+                    total_beats = len(all_beats_before) or 1
+                    update.story_progress_percent = min(100.0, (completed_before + 1) / total_beats * 100)
                 update.completed_beat_ids.append(completed.id)
                 description = f"剧情节点完成：{completed.title}"
                 update.generated_event_descriptions.append(description)
@@ -219,18 +241,19 @@ class GameModeService:
                 )
                 update.metadata["matched_condition"] = matched_condition
                 update.metadata["deviation_score"] = update.deviation_score
-                self._record_world_change(
-                    db=db,
-                    event_log_service=event_log_service,
-                    session_id=session_id,
-                    description=description,
-                    source="director",
-                    payload={
-                        "mode": plan.mode,
-                        "beat_id": completed.id,
-                        "matched_condition": matched_condition,
-                    },
-                )
+                if persist:
+                    self._record_world_change(
+                        db=db,
+                        event_log_service=event_log_service,
+                        session_id=session_id,
+                        description=description,
+                        source="director",
+                        payload={
+                            "mode": plan.mode,
+                            "beat_id": completed.id,
+                            "matched_condition": matched_condition,
+                        },
+                    )
         elif active_beats:
             next_beat = active_beats[0]
             update.suggestions.append(f"继续推进：{next_beat.title}")
@@ -242,18 +265,19 @@ class GameModeService:
             else:
                 update.response_suffix = f"\n\n[剧情目标] {next_beat.title}: {next_beat.description}"
 
-        db.update_session_metadata(
-            session_id,
-            {
-                "story_progress": {
-                    "mode": plan.mode,
-                    "progress_percent": update.story_progress_percent,
-                    "deviation_score": update.deviation_score,
-                    "next_story_target": update.next_story_target,
-                    "completed_beat_ids": update.completed_beat_ids,
-                }
-            },
-        )
+        if persist:
+            db.update_session_metadata(
+                session_id,
+                {
+                    "story_progress": {
+                        "mode": plan.mode,
+                        "progress_percent": update.story_progress_percent,
+                        "deviation_score": update.deviation_score,
+                        "next_story_target": update.next_story_target,
+                        "completed_beat_ids": update.completed_beat_ids,
+                    }
+                },
+            )
 
         return update
 
@@ -265,6 +289,7 @@ class GameModeService:
         session_id: str,
         db: Any,
         event_log_service: Any = None,
+        persist: bool = True,
     ) -> GameModeTurnUpdate:
         update = GameModeTurnUpdate(mode=plan.mode)
         events = db.get_session_events(session_id, limit=20)
@@ -305,14 +330,15 @@ class GameModeService:
                 f"\n\n[开放世界变化] {description}"
                 f"\n创意活跃度：{update.creativity_score:.0f}/100"
             )
-            self._record_world_change(
-                db=db,
-                event_log_service=event_log_service,
-                session_id=session_id,
-                description=description,
-                source="world",
-                payload={"mode": plan.mode, "trigger": "free_mode_action_count", "action_count": action_count},
-            )
+            if persist:
+                self._record_world_change(
+                    db=db,
+                    event_log_service=event_log_service,
+                    session_id=session_id,
+                    description=description,
+                    source="world",
+                    payload={"mode": plan.mode, "trigger": "free_mode_action_count", "action_count": action_count},
+                )
         elif update.suggestions:
             suffix_parts = ["\n\n[探索建议] " + "；".join(update.suggestions[:2])]
             if update.dynamic_content_recommendations:
@@ -322,18 +348,19 @@ class GameModeService:
 
         update.metadata["action_count"] = action_count
         update.metadata["recent_intents"] = [item for item in recent_intents if item]
-        db.update_session_metadata(
-            session_id,
-            {
-                "free_mode_state": {
-                    "action_count": action_count,
-                    "creativity_score": update.creativity_score,
-                    "last_suggestions": update.suggestions,
-                    "last_dynamic_content_recommendations": update.dynamic_content_recommendations,
-                    "recent_intents": update.metadata["recent_intents"][-10:],
-                }
-            },
-        )
+        if persist:
+            db.update_session_metadata(
+                session_id,
+                {
+                    "free_mode_state": {
+                        "action_count": action_count,
+                        "creativity_score": update.creativity_score,
+                        "last_suggestions": update.suggestions,
+                        "last_dynamic_content_recommendations": update.dynamic_content_recommendations,
+                        "recent_intents": update.metadata["recent_intents"][-10:],
+                    }
+                },
+            )
         return update
 
     def _apply_guided_turn(
@@ -346,6 +373,13 @@ class GameModeService:
     ) -> GameModeTurnUpdate:
         update = GameModeTurnUpdate(mode=plan.mode)
         if not director_service:
+            if not plan.metadata.get("has_story_outline", True):
+                update.suggestions.extend([
+                    "先观察当前地点的异常细节",
+                    "与最近的角色建立第一轮对话",
+                ])
+                update.response_suffix = "\n\n[轻量指引] 当前故事大纲尚未就绪，先从眼前场景中的角色、线索或出口入手。"
+                update.metadata["outline_available"] = False
             return update
 
         active_beats = director_service.get_current_beats(session_id)
@@ -353,6 +387,13 @@ class GameModeService:
             beat = active_beats[0]
             update.suggestions.append(f"可以关注：{beat.title}")
             update.response_suffix = f"\n\n[轻量指引] {beat.title}: {beat.description}"
+        elif intent.intent == "guidance_request" and not plan.metadata.get("has_story_outline", True):
+            update.suggestions.extend([
+                "先观察当前地点的异常细节",
+                "与最近的角色建立第一轮对话",
+            ])
+            update.response_suffix = "\n\n[轻量指引] 当前故事大纲尚未就绪，先用观察或对话为后续主线建立锚点。"
+            update.metadata["outline_available"] = False
 
         return update
 

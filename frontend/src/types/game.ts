@@ -45,6 +45,8 @@ export interface WorldState {
     game_time: GameTime;
     weather: string;
     atmosphere: string;
+    initialized?: boolean;
+    recovery_note?: string;
     location_name?: string;
     location_description?: string;
     region?: string;

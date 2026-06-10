@@ -12,6 +12,7 @@ import json
 
 from app.services.llm import LLMService
 from app.services.database import DatabaseService
+from app.core.runtime_config import RuntimeConfig
 
 
 # === Data Models ===
@@ -83,17 +84,32 @@ class DirectorService:
     Stateless w.r.t session - relies on DB.
     """
     
-    def __init__(self):
-        self.db = DatabaseService.get_instance()
-        # Lazily imported from state in methods if needed, 
-        # but for simplicity let's assume they are available via state.py accessors
-        from app.state import get_dialogue_guidance_service, get_event_generation_service
-        self.dialogue_service = get_dialogue_guidance_service()
-        self.event_service = get_event_generation_service()
+    def __init__(
+        self,
+        db: Optional[DatabaseService] = None,
+        dialogue_service: Any = None,
+        event_service: Any = None,
+    ):
+        self.db = db or DatabaseService.get_instance()
+        self.dialogue_service = dialogue_service
+        self.event_service = event_service
+
+    def configure_dependencies(
+        self,
+        dialogue_service: Any = None,
+        event_service: Any = None,
+    ) -> "DirectorService":
+        """Allow state/bootstrap code to wire optional collaborators explicitly."""
+        if dialogue_service is not None:
+            self.dialogue_service = dialogue_service
+        if event_service is not None:
+            self.event_service = event_service
+        return self
     
     async def evaluate_and_intervene(
         self, 
-        context: DirectorContext
+        context: DirectorContext,
+        persist: bool = True,
     ) -> Optional[DirectorIntervention]:
         """
         Evaluate the current game state and decide if intervention is needed.
@@ -109,6 +125,9 @@ class DirectorService:
             
             # --- Implementation: Specialized Intervention Generation ---
             if decision.intervention_type == "dialogue_guide":
+                if not self.dialogue_service:
+                    logger.warning("Dialogue guidance requested but dialogue service is unavailable")
+                    return None
                 # If possible, get specialized guidance
                 guidance = await self.dialogue_service.generate_guidance(
                     character_name="Character", # TBD from context
@@ -119,6 +138,9 @@ class DirectorService:
                 content = guidance.content
             
             elif decision.intervention_type == "event":
+                if not self.event_service:
+                    logger.warning("Event intervention requested but event service is unavailable")
+                    return None
                 from app.services.event_generation import EventType
                 event = await self.event_service.generate_event(
                     event_type=EventType.SURPRISE,
@@ -127,23 +149,29 @@ class DirectorService:
                 )
                 content = f"EVENT: {event.title}\n{event.description}"
             
-            # Save intervention to DB
-            int_db = self.db.save_intervention(
-                session_id=context.session_id,
-                intervention_type=decision.intervention_type,
-                content=content,
-                effectiveness=decision.urgency,
-                reason=decision.reason
-            )
-            
-            intervention = DirectorIntervention(
-                id=int_db.id,
-                session_id=int_db.session_id,
-                intervention_type=int_db.intervention_type,
-                content=int_db.content,
-                effectiveness=int_db.effectiveness,
-                timestamp=int_db.created_at
-            )
+            if persist:
+                int_db = self.db.save_intervention(
+                    session_id=context.session_id,
+                    intervention_type=decision.intervention_type,
+                    content=content,
+                    effectiveness=decision.urgency,
+                    reason=decision.reason
+                )
+                intervention = DirectorIntervention(
+                    id=int_db.id,
+                    session_id=int_db.session_id,
+                    intervention_type=int_db.intervention_type,
+                    content=int_db.content,
+                    effectiveness=int_db.effectiveness,
+                    timestamp=int_db.created_at
+                )
+            else:
+                intervention = DirectorIntervention(
+                    session_id=context.session_id,
+                    intervention_type=decision.intervention_type,
+                    content=content,
+                    effectiveness=decision.urgency,
+                )
             
             logger.info(
                 f"Director intervention: {decision.intervention_type} "
@@ -249,7 +277,7 @@ class DirectorService:
         self,
         session_id: str,
         theme: str = "adventure",
-        setting: str = "fantasy",
+        setting: str = RuntimeConfig.defaults.default_setting,
         complexity: str = "moderate"
     ) -> StoryOutline:
         """Generate a story outline for guided mode."""
@@ -281,22 +309,7 @@ class DirectorService:
             # Generate initial story beats
             initial_beats = self._generate_initial_beats(session_id)
             outline.story_beats = initial_beats
-            
-            # Save beats to DB
-            for beat in initial_beats:
-                self.db.save_story_beat(
-                    session_id=session_id,
-                    title=beat.title,
-                    description=beat.description,
-                    beat_type=beat.beat_type,
-                    is_completed=False,
-                    completion_conditions=beat.completion_conditions
-                )
-            
-            # Store outline in Session Metadata
-            # We serialize the outline (minus beats, as they are separate)
-            outline_data = outline.dict(exclude={"story_beats"})
-            self.db.update_session_metadata(session_id, {"story_outline": outline_data})
+            self._persist_outline(session_id, outline)
             
             logger.info(f"Generated story outline for session {session_id}")
             return outline
@@ -308,9 +321,32 @@ class DirectorService:
                 title="An Adventure",
                 theme=theme,
                 setting=setting,
-                main_conflict="Unknown challenges await"
+                main_conflict="Unknown challenges await",
+                acts=[
+                    {"number": 1, "title": "Arrival", "summary": "Establish the world and its immediate tensions"},
+                    {"number": 2, "title": "Discovery", "summary": "Uncover the central mystery or opportunity"},
+                    {"number": 3, "title": "Resolution", "summary": "Face the consequences of earlier choices"},
+                ],
             )
+            fallback.story_beats = self._generate_initial_beats(session_id)
+            self._persist_outline(session_id, fallback)
             return fallback
+
+    def _persist_outline(self, session_id: str, outline: StoryOutline) -> None:
+        existing_beats = self.db.get_session_story_beats(session_id, include_completed=True)
+        if not existing_beats:
+            for beat in outline.story_beats:
+                self.db.save_story_beat(
+                    session_id=session_id,
+                    title=beat.title,
+                    description=beat.description,
+                    beat_type=beat.beat_type,
+                    is_completed=False,
+                    completion_conditions=beat.completion_conditions,
+                )
+
+        outline_data = outline.dict(exclude={"story_beats"})
+        self.db.update_session_metadata(session_id, {"story_outline": outline_data})
     
     def _generate_initial_beats(self, session_id: str) -> List[StoryBeat]:
         """Generate initial story beats for a new game."""

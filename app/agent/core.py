@@ -23,7 +23,9 @@ class GameAgentResult(BaseModel):
     tool_stats: Dict[str, Any] = Field(default_factory=dict)
     director_intervention: Dict[str, Any] | None = None
     pipeline_events: List[Dict[str, str]] = Field(default_factory=list)
+    action_plan: Dict[str, Any] | None = None
     game_action_result: Dict[str, Any] | None = None
+    applied_state_effects: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 from app.services.llm import LLMService
@@ -40,6 +42,8 @@ from app.prompts import GAME_AGENT_SYSTEM_PROMPT
 from app.services.game_action import GameActionService
 from app.services.game_mode import GameModePlan
 from app.services.intent import IntentClassification
+from app.services.context_builder import get_context_builder_service
+from app.services.action_plan import append_planned_tool_call, build_action_plan
 
 class AgentContext(BaseModel):
     session_id: str
@@ -54,6 +58,12 @@ class AgentContext(BaseModel):
     game_mode_plan: GameModePlan | None = None
     game_action_service: Any = None
     last_game_action_result: Dict[str, Any] | None = None
+    current_action_plan: Dict[str, Any] | None = None
+    response_budget_chars: int = 280
+    response_style: str = "concise"
+    reasoning_enabled: bool = False
+    session_context: str = ""
+    pending_state_effects: List[Dict[str, Any]] = Field(default_factory=list)
 
 game_agent = Agent(
     model,
@@ -91,6 +101,16 @@ async def add_current_state(ctx: RunContext[AgentContext]) -> str:
     if ctx.deps.director_guidance:
         prompt_parts.append(ctx.deps.director_guidance)
 
+    if ctx.deps.session_context:
+        prompt_parts.append(ctx.deps.session_context)
+
+    prompt_parts.append(
+        "【输出约束】\n"
+        f"回复风格：{ctx.deps.response_style}\n"
+        f"最大长度：约{ctx.deps.response_budget_chars}字\n"
+        "不要输出思维链、规划过程、工具说明或自我解释。"
+    )
+
     return "\n\n".join(prompt_parts)
 
 # Also create a specialized dialogue agent for direct fallback if needed
@@ -110,7 +130,7 @@ def find_character_by_name(character_name: str, char_service, session_id: str) -
     
     # First try exact ID match (for backward compatibility)
     char_id_attempt = character_name.lower().replace(" ", "_")
-    character = char_service.get_character(char_id_attempt)
+    character = char_service.get_character(char_id_attempt, session_id=session_id)
     if character:
         char_id = char_id_attempt
         return character, char_id
@@ -156,7 +176,7 @@ def find_character_by_name(character_name: str, char_service, session_id: str) -
         # Update best match if this score is better
         if score > best_score:
             best_score = score
-            best_match = char_service.get_character(c.id)
+            best_match = char_service.get_character(c.id, session_id=session_id)
             best_match_id = c.id
 
     # Accept matches with higher confidence threshold to reduce false negatives
@@ -224,6 +244,8 @@ async def _try_handle_deterministic_intent(context: AgentContext) -> GameAgentRe
     if not intent or intent.confidence < 80:
         return None
 
+    action_plan = build_action_plan(intent, context.game_mode_plan, source="deterministic").model_dump()
+    context.current_action_plan = action_plan
     action_service = context.game_action_service or GameActionService()
     action_result = await action_service.execute(
         intent=intent,
@@ -239,6 +261,9 @@ async def _try_handle_deterministic_intent(context: AgentContext) -> GameAgentRe
     if not action_result.handled:
         return None
 
+    context.last_game_action_result = action_result.model_dump()
+    context.pending_state_effects.extend(action_result.state_effects)
+
     return GameAgentResult(
         response=action_result.response,
         thought=f"Deterministic game action handled: {action_result.action}",
@@ -248,13 +273,17 @@ async def _try_handle_deterministic_intent(context: AgentContext) -> GameAgentRe
             "intent": intent.model_dump(),
             "handler": action_result.action,
             "metadata": action_result.metadata,
+            "action_plan": action_plan,
+            "structured_result": action_result.model_dump(),
         }],
         tool_stats={
             "total_executions": len(action_result.tools_used),
             "success_rate": 100,
             "tools": action_result.tools_used,
         },
+        action_plan=action_plan,
         game_action_result=action_result.model_dump(),
+        applied_state_effects=[],
         pipeline_events=[
             {"stage": "intent", "status": "completed", "message": f"Intent classified as {intent.intent} ({intent.confidence}%)"},
             {"stage": "domain", "status": "completed", "message": "Handled by deterministic game logic"},
@@ -270,6 +299,13 @@ async def _execute_tool_intent(
     intent: IntentClassification,
 ) -> str:
     action_service = context.game_action_service or GameActionService()
+    tool_name = intent.metadata.get("tool", "agent_tool")
+    if context.current_action_plan:
+        context.current_action_plan = append_planned_tool_call(context.current_action_plan, intent, tool_name)
+    else:
+        action_plan = build_action_plan(intent, context.game_mode_plan, source="agent_tool").model_dump()
+        action_plan["tool_call_sequence"][0]["tool_name"] = tool_name
+        context.current_action_plan = action_plan
     result = await action_service.execute(
         intent=intent,
         session_id=context.session_id,
@@ -282,8 +318,9 @@ async def _execute_tool_intent(
         runtime_context={"director_guidance": context.director_intervention},
     )
     context.last_game_action_result = result.model_dump()
+    context.pending_state_effects.extend(result.state_effects)
     if result.handled:
-        return result.response
+        return result.response_fragment or result.response
     return "该动作需要进一步叙事处理。"
 
 
@@ -465,8 +502,12 @@ async def process_player_input(input_text: str, context: AgentContext) -> GameAg
         ]
         intervention_payload = None
 
+        resolved_input = context.intent.metadata.get("resolved_input") if context.intent else None
+        effective_input = resolved_input or input_text
+
         deterministic_result = await _try_handle_deterministic_intent(context)
         if deterministic_result:
+            deterministic_result.thought = "Reasoning disabled"
             return deterministic_result
 
         # 1. Evaluate for Director Intervention before agent turn
@@ -482,19 +523,24 @@ async def process_player_input(input_text: str, context: AgentContext) -> GameAg
                 session_id=context.session_id,
                 player_id=context.player_id,
                 current_location="unknown", # Director will fetch
-                recent_actions=[input_text],
+                recent_actions=[effective_input],
                 story_state={
                     "game_mode": context.game_mode_plan.mode if context.game_mode_plan else "unknown",
                     "story_adherence": context.game_mode_plan.story_adherence if context.game_mode_plan else 0.5,
-                    "intent": context.intent.dict() if context.intent else {},
+                    "intent": context.intent.model_dump() if context.intent else {},
                 },
                 pacing=context.game_mode_plan.pacing if context.game_mode_plan else "normal",
                 tension_level=context.game_mode_plan.story_adherence if context.game_mode_plan else 0.5,
             )
-            intervention = await context.director_service.evaluate_and_intervene(dir_ctx)
+            intervention = await context.director_service.evaluate_and_intervene(dir_ctx, persist=False)
             if intervention:
                 context.director_guidance = context.director_service.build_prompt_guidance(intervention)
-                intervention_payload = intervention.dict()
+                intervention_payload = intervention.model_dump()
+                context.pending_state_effects.append({
+                    "type": "save_director_intervention",
+                    "intervention": intervention_payload,
+                    "reason": "",
+                })
                 context.director_intervention = {
                     "guidance_type": "subtle_hint" if intervention.intervention_type != "dialogue_guide" else "direct_suggestion",
                     "content": intervention.content,
@@ -511,13 +557,19 @@ async def process_player_input(input_text: str, context: AgentContext) -> GameAg
             )
             pipeline_events.append({"stage": "director", "status": "completed", "message": message})
 
-        # 2. Load message history from story events
+        # 2. Build compact session context and lightweight message history
         message_history: List[ModelMessage] = []
         try:
-            db = context.world_service.db # Access DB service
-            events = db.get_session_events(context.session_id, limit=20)
+            context_builder = get_context_builder_service()
+            context.session_context = context_builder.build_agent_context(
+                context.session_id,
+                effective_input,
+            )
 
-            logger.info(f"Loaded {len(events)} history events for session {context.session_id}")
+            db = context.world_service.db # Access DB service
+            events = db.get_session_events(context.session_id, limit=6)
+
+            logger.info(f"Loaded {len(events)} lightweight history events for session {context.session_id}")
 
             # Debug: Log nearby characters
             loc = await context.world_service.get_current_location(context.session_id)
@@ -525,34 +577,23 @@ async def process_player_input(input_text: str, context: AgentContext) -> GameAg
                 chars = context.character_service.get_nearby_characters(loc.id, context.session_id)
                 logger.info(f"Nearby characters at {loc.name}: {[c.name for c in chars]}")
 
-            # Events are returned Newest first from get_session_events
-            # We want them in chronological order
             events.reverse()
-            # 如果最后一个事件与当前输入完全一致，则跳过它，避免双重输入
             if events and events[-1].event_type == "player_action" and events[-1].description == input_text:
                 logger.debug(f"Skipping duplicate player input in history: {input_text[:20]}...")
                 events.pop()
 
-            # 构建更完整的消息历史，包括工具调用信息
             for event in events:
-                logger.debug(f"History Event: [{event.event_type}] {event.description[:50]}...")
-
                 if event.event_type == "player_action":
                     message_history.append(ModelRequest(parts=[UserPromptPart(content=event.description)]))
                 elif event.event_type == "npc_action":
                     message_history.append(ModelResponse(parts=[TextPart(content=event.description)]))
-                elif event.event_type == "world_event":
-                    message_history.append(
-                        ModelRequest(parts=[UserPromptPart(content=f"[Observation] {event.description}")])
-                    )
 
         except Exception as he:
             logger.warning(f"Failed to load history: {he}")
-        # Filter events to only include npc_action events for message history
 
         # 3. Run the agent with the input
         pipeline_events.append({"stage": "domain", "status": "processing", "message": "Running world and character tools"})
-        result = await game_agent.run(input_text, deps=context, message_history=message_history)
+        result = await game_agent.run(effective_input, deps=context, message_history=message_history)
         
         # 4. Handle tool outputs and stats
         tools_used = []
@@ -568,7 +609,7 @@ async def process_player_input(input_text: str, context: AgentContext) -> GameAg
                     # Check for text parts (thoughts or final responses)
                     if hasattr(part, 'content') and not hasattr(part, 'tool_name'):
                         content = str(part.content).strip()
-                        if content:
+                        if content and context.reasoning_enabled:
                             thoughts.append(content)
                     
                     # Generic way to check for tool calls
@@ -641,7 +682,7 @@ async def process_player_input(input_text: str, context: AgentContext) -> GameAg
 
         # Extract actual thought (content from model that's not the final response)
         # In pydantic-ai, often the thoughts are in the first response turn (with tool calls)
-        all_thoughts = " | ".join([t for t in thoughts if t != final_response])
+        all_thoughts = " | ".join([t for t in thoughts if t != final_response]) if context.reasoning_enabled else "Reasoning disabled"
         if not all_thoughts:
             all_thoughts = "Processing completed successfully"
 
@@ -654,7 +695,9 @@ async def process_player_input(input_text: str, context: AgentContext) -> GameAg
             tool_stats=tool_stats,
             director_intervention=intervention_payload,
             pipeline_events=pipeline_events,
+            action_plan=context.current_action_plan,
             game_action_result=context.last_game_action_result,
+            applied_state_effects=[],
         )
     except Exception as e:
         logger.error(f"Agent processing error: {e}")
@@ -664,3 +707,20 @@ async def process_player_input(input_text: str, context: AgentContext) -> GameAg
             tools_used=[],
             pipeline_events=[{"stage": "intent", "status": "error", "message": str(e)}]
         )
+
+
+def determine_response_budget(intent: IntentClassification | None) -> tuple[int, str]:
+    if not intent:
+        return 320, "concise"
+
+    if intent.intent in {"menu_selection", "guidance_request", "system_help"}:
+        return 520, "structured"
+    if intent.intent in {"observation", "movement"}:
+        return 420, "immersive"
+    if intent.intent in {"character_status", "relationship_query"}:
+        return 520, "informational"
+    if intent.intent in {"character_creation", "location_creation"}:
+        return 420, "celebratory"
+    if intent.intent == "dialogue":
+        return 360, "character"
+    return 320, "concise"

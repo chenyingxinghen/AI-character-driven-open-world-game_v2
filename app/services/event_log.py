@@ -22,6 +22,7 @@ class ReplayTurn(BaseModel):
     intent: Optional[Dict[str, Any]] = None
     game_mode_plan: Optional[Dict[str, Any]] = None
     mode_update: Optional[Dict[str, Any]] = None
+    action_plan: Optional[Dict[str, Any]] = None
     game_action_result: Optional[Dict[str, Any]] = None
     started_at: Optional[str] = None
     completed_at: Optional[str] = None
@@ -66,6 +67,7 @@ class EventLogService:
         thought: str,
         mode_update: Any = None,
         tool_stats: Optional[Dict[str, Any]] = None,
+        action_plan: Any = None,
         game_action_result: Any = None,
     ):
         envelope = GameEventEnvelope(
@@ -79,6 +81,7 @@ class EventLogService:
                 "thought": thought,
                 "mode_update": self._model_dump(mode_update),
                 "tool_stats": tool_stats or {},
+                "action_plan": self._model_dump(action_plan),
                 "game_action_result": self._model_dump(game_action_result),
             },
         )
@@ -165,6 +168,7 @@ class EventLogService:
             if event.event_type == "npc_action":
                 current.response_event = event
                 current.mode_update = event.payload.get("mode_update")
+                current.action_plan = event.payload.get("action_plan")
                 current.game_action_result = event.payload.get("game_action_result")
                 current.completed_at = event.created_at
             elif event.event_type == "world_event":

@@ -3,7 +3,7 @@ Database Service for SQLModel persistence.
 Handles all database operations for sessions, characters, memories, and story events.
 """
 from typing import Optional, List, Dict
-from datetime import datetime
+from datetime import datetime, timezone
 from contextlib import contextmanager
 from loguru import logger
 from sqlmodel import SQLModel, Session, create_engine, select
@@ -104,7 +104,7 @@ class DatabaseService:
         with Session(self.engine) as db:
             game_session = db.get(GameSession, session_id)
             if game_session:
-                game_session.last_activity = datetime.utcnow()
+                game_session.last_activity = utc_now()
                 db.add(game_session)
                 db.commit()
 
@@ -120,7 +120,7 @@ class DatabaseService:
                 session.session_metadata = current
                 flag_modified(session, "session_metadata")
                 
-                session.last_activity = datetime.utcnow()
+                session.last_activity = utc_now()
                 db.add(session)
                 db.commit()
                 db.refresh(session)
@@ -132,7 +132,7 @@ class DatabaseService:
             game_session = db.get(GameSession, session_id)
             if game_session:
                 game_session.current_location_id = location_id
-                game_session.last_activity = datetime.utcnow()
+                game_session.last_activity = utc_now()
                 db.add(game_session)
                 db.commit()
     
@@ -187,6 +187,12 @@ class DatabaseService:
         """Get a location by ID."""
         with Session(self.engine) as db:
             return db.get(LocationDB, location_id)
+
+    def get_session_locations(self, session_id: str) -> List[LocationDB]:
+        """Get all locations in a session."""
+        with Session(self.engine) as db:
+            statement = select(LocationDB).where(LocationDB.session_id == session_id)
+            return list(db.exec(statement))
     
     def save_character(
         self,
@@ -231,11 +237,45 @@ class DatabaseService:
             db.commit()
             db.refresh(char)
             return char
+
+    def update_character_location(
+        self,
+        character_id: str,
+        session_id: str,
+        location_id: str,
+    ) -> Optional[CharacterDB]:
+        """Update a character's current location inside a session."""
+        with Session(self.engine) as db:
+            statement = select(CharacterDB).where(
+                CharacterDB.id == character_id,
+                CharacterDB.session_id == session_id,
+            )
+            character = db.exec(statement).first()
+            if not character:
+                return None
+            character.current_location_id = location_id
+            db.add(character)
+            db.commit()
+            db.refresh(character)
+            return character
     
     def get_character_by_id(self, character_id: str) -> Optional[CharacterDB]:
         """Get a character by ID."""
         with Session(self.engine) as db:
             return db.get(CharacterDB, character_id)
+
+    def get_character_by_id_for_session(
+        self,
+        character_id: str,
+        session_id: str,
+    ) -> Optional[CharacterDB]:
+        """Get a character by ID scoped to a session."""
+        with Session(self.engine) as db:
+            statement = select(CharacterDB).where(
+                CharacterDB.id == character_id,
+                CharacterDB.session_id == session_id,
+            )
+            return db.exec(statement).first()
 
     def get_session_characters(self, session_id: str) -> List[CharacterDB]:
         """Get all characters in a session."""
@@ -267,7 +307,7 @@ class DatabaseService:
                 existing.current_goals = current_goals
                 existing.last_action = last_action
                 existing.last_spoken = last_spoken
-                existing.updated_at = datetime.utcnow()
+                existing.updated_at = utc_now()
                 db.add(existing)
                 db.commit()
                 db.refresh(existing)
@@ -377,7 +417,7 @@ class DatabaseService:
                 existing.relationship_type = relationship_type
                 existing.interaction_count = interaction_count
                 existing.shared_experiences = shared_experiences
-                existing.updated_at = datetime.utcnow()
+                existing.updated_at = utc_now()
                 db.add(existing)
                 db.commit()
                 db.refresh(existing)
@@ -558,7 +598,7 @@ class DatabaseService:
             beat = db.get(StoryBeatDB, beat_id)
             if beat:
                 beat.is_completed = True
-                beat.triggered_at = datetime.utcnow()
+                beat.triggered_at = utc_now()
                 db.add(beat)
                 db.commit()
                 db.refresh(beat)
@@ -651,7 +691,7 @@ class DatabaseService:
     def update_session_summary(self, summary: SessionSummaryDB) -> SessionSummaryDB:
         """Update an existing session summary."""
         with Session(self.engine) as db:
-            summary.updated_at = datetime.utcnow()
+            summary.updated_at = utc_now()
             db.add(summary)
             db.commit()
             db.refresh(summary)
@@ -775,3 +815,5 @@ class DatabaseService:
         except Exception as e:
             logger.error(f"Failed to delete session {session_id}: {e}")
             return False
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)

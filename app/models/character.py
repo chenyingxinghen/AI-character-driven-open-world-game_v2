@@ -1,7 +1,11 @@
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
-from datetime import datetime
+from datetime import datetime, timezone
 import uuid
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 class CharacterTraits(BaseModel):
     friendly: float = 0.5
@@ -124,8 +128,8 @@ class CharacterMemory(BaseModel):
     tags: List[str] = Field(default_factory=list)
     
     # Timestamps
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    last_accessed: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
+    last_accessed: datetime = Field(default_factory=utc_now)
     
     def apply_decay(self) -> None:
         """Apply memory decay based on time and decay rate."""
@@ -135,7 +139,7 @@ class CharacterMemory(BaseModel):
         """Reinforce memory when recalled."""
         self.current_strength = min(1.0, self.current_strength + boost)
         self.retrieval_count += 1
-        self.last_accessed = datetime.utcnow()
+        self.last_accessed = utc_now()
 
 
 # === Relationship System (ported from V1) ===
@@ -170,7 +174,7 @@ class CharacterRelationship(BaseModel):
         self.affection = max(0.0, min(1.0, self.affection + modifier))
         self.familiarity = min(1.0, self.familiarity + 0.05)
         self.interaction_count += 1
-        self.last_interaction = datetime.utcnow()
+        self.last_interaction = utc_now()
         
         # Update relationship type based on metrics
         self._update_relationship_type()

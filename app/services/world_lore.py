@@ -3,7 +3,7 @@ World Lore Service for generating and managing world background stories.
 Responsible for creating a consistent world setting based on player inspiration.
 """
 from typing import List, Optional, Dict, Any
-from datetime import datetime
+from datetime import datetime, timezone
 import uuid
 import json
 import base64
@@ -13,6 +13,7 @@ from pydantic_ai import Agent
 
 from app.services.llm import LLMService
 from app.services.database import DatabaseService
+from app.core.runtime_config import RuntimeConfig
 
 
 class WorldLore(BaseModel):
@@ -25,8 +26,8 @@ class WorldLore(BaseModel):
     inspiration: Optional[str] = None
     generation_seed: str
     metadata: Dict[str, Any] = Field(default_factory=dict)
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
 
 
 class LoreGenerationOptions(BaseModel):
@@ -35,7 +36,7 @@ class LoreGenerationOptions(BaseModel):
     world_description: Optional[str] = None
     inspiration: Optional[str] = None
     themes: List[str] = Field(default_factory=list)
-    setting: str = "fantasy"  # fantasy, medieval, modern, sci-fi, mixed
+    setting: str = RuntimeConfig.defaults.default_setting  # fantasy, medieval, modern, sci-fi, mixed
     complexity: str = "simple"  # simple, moderate, complex
     locale: str = "zh"
 
@@ -67,7 +68,7 @@ class WorldLoreService:
                 return self._map_db_lore_to_model(self.db.get_world_lore(session_id))
             
             # Generate seed
-            seed_data = f"{session_id}-{options.inspiration or ''}-{options.setting}-{datetime.utcnow().date()}"
+            seed_data = f"{session_id}-{options.inspiration or ''}-{options.setting}-{utc_now().date()}"
             generation_seed = base64.b64encode(seed_data.encode()).decode()[:20]
             
             # Unified prompt for batch generation
@@ -177,3 +178,5 @@ class WorldLoreService:
                 updated_at=e.updated_at
             ) for e in db_entries
         ]
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)

@@ -5,6 +5,7 @@ from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.ollama import OllamaProvider
 from loguru import logger
+from app.core.runtime_config import RuntimeConfig
 
 # Load environment variables if not already loaded
 load_dotenv()
@@ -86,10 +87,17 @@ class LLMService:
         )
 
         try:
-            sub_settings = {'max_tokens':100, 'temperature':0.1}
-            main_settings = {'max_tokens':1000000, 'temperature':1}
-            main_settings = ModelSettings(max_tokens=main_settings['max_tokens'], temperature=main_settings['temperature'])
-            sub_settings = ModelSettings(max_tokens=sub_settings['max_tokens'], temperature=sub_settings['temperature'],parallel_tool_calls= True)
+            main_profile = RuntimeConfig.get_llm_profile("main")
+            sub_profile = RuntimeConfig.get_llm_profile("sub")
+            main_settings = ModelSettings(
+                max_tokens=main_profile.max_tokens,
+                temperature=main_profile.temperature,
+            )
+            sub_settings = ModelSettings(
+                max_tokens=sub_profile.max_tokens,
+                temperature=sub_profile.temperature,
+                parallel_tool_calls=sub_profile.parallel_tool_calls,
+            )
             sub_model = OpenAIChatModel(
                 model_name=model_name,
                 provider=provider,

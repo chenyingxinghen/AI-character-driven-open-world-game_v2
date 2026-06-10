@@ -1,7 +1,10 @@
+import inspect
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
+from app.core.runtime_config import RuntimeConfig
+from app.services.context_builder import get_context_builder_service
 from app.services.intent import IntentClassification
 
 
@@ -9,8 +12,13 @@ class GameActionResult(BaseModel):
     handled: bool = False
     action: str = ""
     response: str = ""
+    response_fragment: str = ""
     tools_used: List[str] = Field(default_factory=list)
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    observations: List[Dict[str, Any]] = Field(default_factory=list)
+    state_effects: List[Dict[str, Any]] = Field(default_factory=list)
+    spawned_events: List[Dict[str, Any]] = Field(default_factory=list)
+    followup_actions: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class GameActionService:
@@ -47,10 +55,29 @@ class GameActionService:
             )
 
         if intent.intent == "observation":
+            loc = await world_service.get_current_location(session_id)
+            nearby = character_service.get_nearby_characters(loc.id, session_id) if loc else []
+            followups = []
+            if nearby:
+                followups.append({
+                    "type": "suggest_dialogue",
+                    "target_character_id": nearby[0].id,
+                    "target_character_name": nearby[0].name,
+                })
+            if loc and getattr(loc, "connections", None):
+                first_connection = loc.connections[0]
+                target = await world_service.get_location(session_id, first_connection)
+                followups.append({
+                    "type": "suggest_movement",
+                    "target_location_id": first_connection,
+                    "target_location_name": target.name if target else first_connection,
+                })
+            followups.append({"type": "suggest_guidance"})
             return self._handled(
                 intent,
                 "observation",
                 await self._format_world_state(session_id, world_service, character_service),
+                followup_actions=followups,
             )
 
         if intent.intent == "guidance_request":
@@ -58,6 +85,7 @@ class GameActionService:
                 intent,
                 "guidance",
                 self._format_story_guidance(session_id, director_service),
+                followup_actions=[{"type": "suggest_observation"}],
             )
 
         if intent.intent == "movement" and intent.target_location:
@@ -156,21 +184,73 @@ class GameActionService:
         session_id: str,
         world_service: Any,
     ) -> GameActionResult:
+        current_location = await world_service.get_current_location(session_id)
         target = await world_service.get_location(session_id, intent.target_location)
+        current_connections = list(getattr(current_location, "connections", []) or [])
+        is_connected = False
         if target:
-            world_service.move_player(session_id, target.id)
+            is_connected = not current_connections or target.id in current_connections
+
+        if target and is_connected:
             return self._handled(
                 intent,
                 "movement",
                 f"你前往 {target.name}。\n\n{target.description}",
                 {"target_location": target.id, "success": True},
+                observations=[{
+                    "type": "location_preview",
+                    "location_id": target.id,
+                    "location_name": target.name,
+                    "description": target.description,
+                }],
+                state_effects=[{
+                    "type": "move_player",
+                    "target_location_id": target.id,
+                    "target_location_name": target.name,
+                }],
+                followup_actions=[{"type": "suggest_observation", "reason": "new_location"}],
+            )
+
+        if target and not is_connected:
+            followups = [
+                {
+                    "type": "suggest_movement",
+                    "target_location_id": location_id,
+                    "target_location_name": location_name,
+                }
+                for location_id, location_name in await self._available_movement_targets(
+                    session_id,
+                    world_service,
+                    current_connections,
+                )
+            ]
+            if not followups:
+                followups = [{"type": "suggest_observation", "reason": "no_connected_exits"}]
+
+            current_name = current_location.name if current_location else "当前位置"
+            return self._handled(
+                intent,
+                "movement",
+                f"{current_name} 暂时没有通往 {target.name} 的直接路线。先观察周围，找出可用出口。",
+                {
+                    "target_location": target.id,
+                    "success": False,
+                    "reason": "not_connected",
+                    "available_connections": current_connections,
+                },
+                followup_actions=followups,
             )
 
         return self._handled(
             intent,
             "movement",
             f"没有找到可前往的地点：{intent.target_location}。你可以先观察周围，确认可用出口。",
-            {"target_location": intent.target_location, "success": False},
+            {
+                "target_location": intent.target_location,
+                "success": False,
+                "reason": "unknown_location",
+            },
+            followup_actions=[{"type": "suggest_observation", "reason": "unknown_location"}],
         )
 
     async def _execute_dialogue(
@@ -197,27 +277,60 @@ class GameActionService:
                 "dialogue",
                 f"没有找到角色：{intent.target_character}。{suffix}",
                 {"target_character": intent.target_character, "found": False},
+                followup_actions=[{"type": "suggest_observation", "reason": "missing_character"}],
             )
 
         message = intent.metadata.get("message") or intent.input_text
+        dialogue_context = get_context_builder_service().build_dialogue_context(
+            session_id=session_id,
+            character_id=character.id,
+            player_input=message,
+        )
         context = {
             "player_id": player_id,
             "location": await world_service.get_current_location(session_id),
             "director_guidance": getattr(director_service, "current_guidance", None),
-            "recent_dialogue": [message],
+            "available_locations": intent.metadata.get("available_locations", []),
+            **dialogue_context,
         }
         context.update({key: value for key, value in runtime_context.items() if value is not None})
-        response = await character_service.generate_character_response(
-            character_id=character.id,
-            player_input=message,
-            session_id=session_id,
-            context=context,
+        response = await self._generate_dialogue_response(
+            character_service,
+            character.id,
+            message,
+            session_id,
+            context,
         )
         return self._handled(
             intent,
             "dialogue",
             f"🗣️ {character.name}: \"{response}\"",
             {"target_character": character.id, "found": True},
+            observations=[{
+                "type": "character_response",
+                "character_id": character.id,
+                "character_name": character.name,
+                "message": response,
+            }],
+            state_effects=[
+                {
+                    "type": "store_memory",
+                    "character_id": character.id,
+                    "content": f"玩家说: {message}。我回答了: {response}",
+                    "memory_type": "episodic",
+                    "importance": 0.4,
+                    "tags": ["conversation", "player"],
+                },
+                {
+                    "type": "save_character_state",
+                    "character_id": character.id,
+                    "last_spoken": response,
+                },
+            ],
+            followup_actions=[
+                {"type": "suggest_status", "target_character_id": character.id, "target_character_name": character.name},
+                {"type": "suggest_guidance"},
+            ],
         )
 
     async def _execute_character_creation(
@@ -242,7 +355,7 @@ class GameActionService:
         archetype = intent.metadata.get("archetype", "villager")
         establish_relationships = intent.metadata.get("establish_relationships", True)
         current_location = await world_service.get_current_location(session_id)
-        location_id = current_location.id if current_location else "town_square"
+        location_id = current_location.id if current_location else RuntimeConfig.get_fallback_location_id()
 
         nearby_chars = character_service.get_nearby_characters(location_id, session_id)
         existing_names = [char.name for char in nearby_chars]
@@ -252,48 +365,43 @@ class GameActionService:
             f"{', '.join(existing_names) if existing_names else '无'}"
         ).strip()
 
-        new_character = await character_service.generate_character(
-            name=name,
-            archetype=archetype,
-            session_id=session_id,
-            player_id=player_id,
-            location_id=location_id,
-            context=context_with_chars,
-            establish_relationships=establish_relationships,
-        )
-        if not new_character:
-            return self._handled(
-                intent,
-                "character_creation",
-                f"❌ 创建角色 {name} 失败，请稍后重试。",
-                {"allowed": True, "created": False, "target_character": name},
-            )
-
-        relationships_info = ""
-        if establish_relationships:
-            relationships = memory_service.get_all_relationships(new_character.id, session_id)
-            if relationships:
-                rel_desc = []
-                for target_id, rel in relationships.items():
-                    target_char = character_service.get_character(target_id)
-                    if target_char:
-                        rel_desc.append(f"与{target_char.name}是{rel.relationship_type}关系")
-                if rel_desc:
-                    relationships_info = f" 关系: {'; '.join(rel_desc)}"
-
         return self._handled(
             intent,
             "character_creation",
             (
-                f"✨ 新角色已创建！{new_character.name} 现在位于 "
-                f"{current_location.name if current_location else '附近'}。{relationships_info}"
+                f"✨ 新角色创建计划已确认：{name} 将出现在 "
+                f"{current_location.name if current_location else '附近'}。"
             ),
             {
                 "allowed": True,
                 "created": True,
-                "target_character": new_character.id,
+                "target_character": name,
                 "location_id": location_id,
+                "archetype": archetype,
+                "context": context_with_chars,
+                "establish_relationships": establish_relationships,
             },
+            observations=[{
+                "type": "creation_plan",
+                "entity": "character",
+                "name": name,
+                "location_id": location_id,
+            }],
+            state_effects=[{
+                "type": "create_character",
+                "name": name,
+                "archetype": archetype,
+                "player_id": player_id,
+                "location_id": location_id,
+                "context": context_with_chars,
+                "establish_relationships": establish_relationships,
+            }],
+            spawned_events=[{
+                "type": "planned_spawn",
+                "entity": "character",
+                "name": name,
+                "location_id": location_id,
+            }],
         )
 
     async def _execute_location_creation(
@@ -313,28 +421,36 @@ class GameActionService:
 
         name = intent.target_location or intent.metadata.get("name") or self._extract_creation_name(intent)
         current_location = await world_service.get_current_location(session_id)
-        new_location = await world_service.generate_location(session_id, name)
-        if not new_location:
-            return self._handled(
-                intent,
-                "location_creation",
-                f"❌ 创建地点 {name} 失败，请稍后重试。",
-                {"allowed": True, "created": False, "target_location": name},
-            )
-
         return self._handled(
             intent,
             "location_creation",
             (
-                f"🌍 新地点已创建！{new_location.name} 现在可以从 "
+                f"🌍 新地点创建计划已确认：{name} 将可以从 "
                 f"{current_location.name if current_location else '当前位置'} 到达。"
             ),
             {
                 "allowed": True,
                 "created": True,
-                "target_location": new_location.id,
+                "target_location": name,
                 "from_location": current_location.id if current_location else None,
             },
+            observations=[{
+                "type": "creation_plan",
+                "entity": "location",
+                "name": name,
+                "from_location": current_location.id if current_location else None,
+            }],
+            state_effects=[{
+                "type": "create_location",
+                "name": name,
+                "from_location": current_location.id if current_location else None,
+            }],
+            spawned_events=[{
+                "type": "planned_spawn",
+                "entity": "location",
+                "name": name,
+                "from_location": current_location.id if current_location else None,
+            }],
         )
 
     def _execute_character_status(
@@ -343,7 +459,7 @@ class GameActionService:
         session_id: str,
         character_service: Any,
     ) -> GameActionResult:
-        character = character_service.get_character(intent.target_character)
+        character = character_service.get_character(intent.target_character, session_id=session_id)
         state = character_service.get_character_state(intent.target_character, session_id)
         if character and state:
             emotion = state.emotional_state.get_dominant_emotion()
@@ -373,7 +489,7 @@ class GameActionService:
         character_service: Any,
         memory_service: Any,
     ) -> GameActionResult:
-        character = character_service.get_character(intent.target_character)
+        character = character_service.get_character(intent.target_character, session_id=session_id)
         relationships = memory_service.get_all_relationships(intent.target_character, session_id)
         if not character:
             response = f"没有找到角色：{intent.target_character}。"
@@ -382,7 +498,7 @@ class GameActionService:
         else:
             lines = [f"📊 {character.name} 的关系"]
             for target_id, rel in relationships.items():
-                target = character_service.get_character(target_id)
+                target = character_service.get_character(target_id, session_id=session_id)
                 target_name = target.name if target else target_id
                 lines.append(
                     f"- {target_name}: {rel.relationship_type} "
@@ -403,18 +519,50 @@ class GameActionService:
         action: str,
         response: str,
         metadata: Optional[Dict[str, Any]] = None,
+        observations: Optional[List[Dict[str, Any]]] = None,
+        state_effects: Optional[List[Dict[str, Any]]] = None,
+        spawned_events: Optional[List[Dict[str, Any]]] = None,
+        followup_actions: Optional[List[Dict[str, Any]]] = None,
     ) -> GameActionResult:
+        combined_followups = [
+            *self._compound_followups(intent),
+            *(followup_actions or []),
+        ]
         return GameActionResult(
             handled=True,
             action=action,
             response=response,
+            response_fragment=response,
             tools_used=[f"game_action_{action}"],
             metadata={
                 "intent": intent.intent,
                 "confidence": intent.confidence,
                 **(metadata or {}),
             },
+            observations=observations or [],
+            state_effects=state_effects or [],
+            spawned_events=spawned_events or [],
+            followup_actions=combined_followups,
         )
+
+    def _compound_followups(self, intent: IntentClassification) -> List[Dict[str, Any]]:
+        if not intent.is_compound_action or len(intent.sub_actions) <= 1:
+            return []
+
+        followups: List[Dict[str, Any]] = []
+        for sub_action in sorted(intent.sub_actions[1:], key=lambda item: item.execution_order)[:3]:
+            text = sub_action.description.strip()
+            if not text:
+                continue
+            followups.append({
+                "type": "continue_sub_action",
+                "text": text,
+                "intent": sub_action.intent,
+                "action_type": sub_action.action_type,
+                "priority": sub_action.priority,
+                "execution_order": sub_action.execution_order,
+            })
+        return followups
 
     async def _resolve_character(
         self,
@@ -428,7 +576,10 @@ class GameActionService:
 
         normalized = character_name.strip().lower()
         candidate_id = normalized.replace(" ", "_")
-        character = character_service.get_character(candidate_id) or character_service.get_character(character_name)
+        character = (
+            character_service.get_character(candidate_id, session_id=session_id)
+            or character_service.get_character(character_name, session_id=session_id)
+        )
         if character:
             return character
 
@@ -455,7 +606,7 @@ class GameActionService:
 
             if score > best_score:
                 best_score = score
-                best_match = character_service.get_character(candidate.id) or candidate
+                best_match = character_service.get_character(candidate.id, session_id=session_id) or candidate
 
         return best_match if best_score >= 60 else None
 
@@ -469,6 +620,44 @@ class GameActionService:
         if not loc:
             return []
         return [character.name for character in character_service.get_nearby_characters(loc.id, session_id)]
+
+    async def _available_movement_targets(
+        self,
+        session_id: str,
+        world_service: Any,
+        current_connections: List[str],
+    ) -> List[tuple[str, str]]:
+        available: List[tuple[str, str]] = []
+        for location_id in current_connections:
+            location = await world_service.get_location(session_id, location_id)
+            if location:
+                available.append((location.id, location.name))
+        return available
+
+    async def _generate_dialogue_response(
+        self,
+        character_service: Any,
+        character_id: str,
+        message: str,
+        session_id: str,
+        context: Dict[str, Any],
+    ) -> str:
+        generate = character_service.generate_character_response
+        try:
+            signature = inspect.signature(generate)
+        except (TypeError, ValueError):
+            signature = None
+
+        kwargs = {
+            "character_id": character_id,
+            "player_input": message,
+            "session_id": session_id,
+            "context": context,
+        }
+        if signature and "persist_effects" in signature.parameters:
+            kwargs["persist_effects"] = False
+
+        return await generate(**kwargs)
 
     def _extract_creation_name(self, intent: IntentClassification) -> str:
         text = intent.input_text.strip()

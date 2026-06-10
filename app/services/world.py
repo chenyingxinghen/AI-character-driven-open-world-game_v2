@@ -1,6 +1,6 @@
 import random
 from typing import List, Optional, Dict
-from datetime import datetime
+from datetime import datetime, timezone
 from loguru import logger
 from pydantic_ai import Agent
 
@@ -16,6 +16,7 @@ from ..models.world import (
 )
 from ..services.llm import LLMService
 from ..services.database import DatabaseService
+from ..core.runtime_config import RuntimeConfig
 
 
 class WorldService:
@@ -31,9 +32,10 @@ class WorldService:
     
     def _get_default_locations_data(self) -> Dict[str, LocationConfig]:
         """Return base location blueprints."""
+        hub_location_id = RuntimeConfig.get_fallback_location_id()
         defaults = [
             LocationConfig(
-                id="town_square",
+                id=hub_location_id,
                 name="Town Square",
                 description="The bustling heart of the town. A fountain stands in the center.",
                 region="town_center",
@@ -50,7 +52,7 @@ class WorldService:
                 name="Market District",
                 description="Stalls lined with colorful goods. The smell of spices fills the air.",
                 region="commercial_district",
-                connections=["town_square"],
+                connections=[hub_location_id],
                 atmosphere="busy"
             ),
             LocationConfig(
@@ -58,7 +60,7 @@ class WorldService:
                 name="Grand Library",
                 description="A quiet building filled with ancient tomes.",
                 region="cultural_district",
-                connections=["town_square"],
+                connections=[hub_location_id],
                 atmosphere="studious"
             ),
             LocationConfig(
@@ -66,7 +68,7 @@ class WorldService:
                 name="Blacksmith's Forge",
                 description="The sound of a hammer striking an anvil rings out.",
                 region="industrial_district",
-                connections=["town_square"],
+                connections=[hub_location_id],
                 atmosphere="industrious"
             )
         ]
@@ -156,7 +158,7 @@ class WorldService:
                 title="Town Crier",
                 description="The town crier announces the news of the day.",
                 trigger_time_of_day=TimeOfDay.NOON,
-                trigger_location_id="town_square",
+                trigger_location_id=RuntimeConfig.get_fallback_location_id(),
                 is_repeatable=True
             )
         ]
@@ -170,7 +172,7 @@ class WorldService:
         session = self.db.get_game_session(session_id)
         if not session:
             # Fallback for unconnected testing
-            return WorldState(current_location_id="town_square")
+            return WorldState(current_location_id=RuntimeConfig.get_fallback_location_id())
             
         metadata = session.session_metadata or {}
         
@@ -189,7 +191,7 @@ class WorldService:
         recent_events = metadata.get("recent_event_ids", [])
         
         return WorldState(
-            current_location_id=session.current_location_id or "town_square",
+            current_location_id=session.current_location_id or RuntimeConfig.get_fallback_location_id(),
             game_time=game_time,
             weather=weather,
             recent_event_ids=recent_events
@@ -284,7 +286,7 @@ class WorldService:
                 # Copy event to avoid modifying definition
                 trig_event = event.copy()
                 trig_event.is_triggered = True
-                trig_event.triggered_at = datetime.utcnow()
+                trig_event.triggered_at = utc_now()
                 triggered.append(trig_event)
                 
                 # Apply effects
@@ -459,3 +461,5 @@ class WorldService:
         if state.current_location_id in self._default_locations_data:
             return self._default_locations_data[state.current_location_id]
         return None
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)

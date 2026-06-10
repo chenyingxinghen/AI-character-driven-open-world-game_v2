@@ -1,7 +1,10 @@
 from typing import Optional, List, Dict
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlmodel import SQLModel, Field, JSON, Column
 import uuid
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 # === Session Management ===
@@ -11,8 +14,8 @@ class GameSession(SQLModel, table=True):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()), primary_key=True)
     player_id: str = Field(index=True)
     session_name: str
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    last_activity: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
+    last_activity: datetime = Field(default_factory=utc_now)
     is_active: bool = True
     current_location_id: Optional[str] = None
     game_mode: str = "free"  # free, guided
@@ -49,7 +52,7 @@ class CharacterDB(SQLModel, table=True):
     background: Optional[str] = None
     current_location_id: Optional[str] = Field(default=None)
     is_player: bool = False
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
     char_metadata: Dict = Field(default_factory=dict, sa_column=Column(JSON))
 
 
@@ -78,7 +81,7 @@ class CharacterStateDB(SQLModel, table=True):
     last_action: Optional[str] = None
     last_spoken: Optional[str] = None
     
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=utc_now)
 
 
 # === Memory ===
@@ -104,8 +107,8 @@ class CharacterMemoryDB(SQLModel, table=True):
     location_id: Optional[str] = None
     tags: List[str] = Field(default_factory=list, sa_column=Column(JSON))
     
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    last_accessed: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
+    last_accessed: datetime = Field(default_factory=utc_now)
 
 
 # === Relationship ===
@@ -130,8 +133,8 @@ class CharacterRelationshipDB(SQLModel, table=True):
     
     shared_experiences: List[str] = Field(default_factory=list, sa_column=Column(JSON))
     
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
 
 
 # === Story Events ===
@@ -152,7 +155,7 @@ class StoryEventDB(SQLModel, table=True):
     
     story_data: Dict = Field(default_factory=dict, sa_column=Column(JSON))
     
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
 
 
 class DirectorInterventionDB(SQLModel, table=True):
@@ -167,7 +170,7 @@ class DirectorInterventionDB(SQLModel, table=True):
     effectiveness: float = 0.5
     reason: Optional[str] = None
     
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
 
 
 class StoryBeatDB(SQLModel, table=True):
@@ -185,7 +188,7 @@ class StoryBeatDB(SQLModel, table=True):
     triggered_at: Optional[datetime] = None
     completion_conditions: List[str] = Field(default_factory=list, sa_column=Column(JSON))
     
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
 
 
 class WorldLoreDB(SQLModel, table=True):
@@ -203,8 +206,8 @@ class WorldLoreDB(SQLModel, table=True):
     
     lore_metadata: Dict = Field(default_factory=dict, sa_column=Column(JSON))
     
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
 
 
 
@@ -234,8 +237,8 @@ class SessionSummaryDB(SQLModel, table=True):
     
     summary_metadata: Dict = Field(default_factory=dict, sa_column=Column(JSON))
     
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
 
 
 # === Recap / 前情提要 ===
@@ -260,6 +263,5 @@ class SessionRecapDB(SQLModel, table=True):
     # 元数据
     recap_metadata: Dict = Field(default_factory=dict, sa_column=Column(JSON))  # 包含重要度、触发条件等
     
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
-
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)

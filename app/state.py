@@ -7,6 +7,7 @@ from app.services.intent import IntentService
 from app.services.game_mode import GameModeService
 from app.services.event_log import EventLogService
 from app.services.game_action import GameActionService
+from app.services.turn_pipeline import TurnPipeline
 
 class GlobalState:
     _world_service: WorldService = None
@@ -18,6 +19,7 @@ class GlobalState:
     _game_mode_service: GameModeService = None
     _event_log_service: EventLogService = None
     _game_action_service: GameActionService = None
+    _turn_pipeline: TurnPipeline = None
 
     @classmethod
     def get_world_service(cls) -> WorldService:
@@ -28,14 +30,19 @@ class GlobalState:
     @classmethod
     def get_character_service(cls) -> CharacterService:
         if cls._character_service is None:
-            cls._character_service = CharacterService()
+            cls._character_service = CharacterService(
+                world_service=cls.get_world_service(),
+            )
         return cls._character_service
 
 
     @classmethod
     def get_initial_scene_service(cls) -> EnhancedInitialSceneService:
         if cls._initial_scene_service is None:
-            cls._initial_scene_service = EnhancedInitialSceneService()
+            cls._initial_scene_service = EnhancedInitialSceneService(
+                world_service=cls.get_world_service(),
+                char_service=cls.get_character_service(),
+            )
         return cls._initial_scene_service
 
     @classmethod
@@ -49,6 +56,10 @@ class GlobalState:
         if cls._event_generation_service is None:
             cls._event_generation_service = EventGenerationService()
         return cls._event_generation_service
+
+    @classmethod
+    def get_director_service_dependencies(cls) -> tuple[DialogueGuidanceService, EventGenerationService]:
+        return cls.get_dialogue_guidance_service(), cls.get_event_generation_service()
 
     @classmethod
     def get_intent_service(cls) -> IntentService:
@@ -73,6 +84,12 @@ class GlobalState:
         if cls._game_action_service is None:
             cls._game_action_service = GameActionService()
         return cls._game_action_service
+
+    @classmethod
+    def get_turn_pipeline(cls) -> TurnPipeline:
+        if cls._turn_pipeline is None:
+            cls._turn_pipeline = TurnPipeline()
+        return cls._turn_pipeline
 
 # Convenience accessors
 def get_world_service() -> WorldService:
@@ -102,3 +119,6 @@ def get_event_log_service() -> EventLogService:
 
 def get_game_action_service() -> GameActionService:
     return GlobalState.get_game_action_service()
+
+def get_turn_pipeline() -> TurnPipeline:
+    return GlobalState.get_turn_pipeline()
