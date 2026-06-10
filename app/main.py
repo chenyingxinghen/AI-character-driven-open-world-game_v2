@@ -326,6 +326,43 @@ async def send_loaded_session_state(ws: WebSocket, session: GameSession, session
     await send_story_outline(ws, session_id)
 
 
+def apply_structured_menu_selection(intent, selected_option: Optional[dict]):
+    if not selected_option:
+        return intent
+
+    action = selected_option.get("action") or {}
+    if selected_option.get("source") != "structured_followup" or not action:
+        return intent
+
+    action_type = action.get("type")
+    intent_by_action = {
+        "suggest_observation": ("question", "observation"),
+        "suggest_dialogue": ("speech", "dialogue"),
+        "suggest_movement": ("action", "movement"),
+        "suggest_guidance": ("question", "guidance_request"),
+        "suggest_status": ("question", "character_status"),
+    }
+
+    if action_type == "continue_sub_action" and action.get("intent"):
+        intent.intent = action.get("intent")
+        intent.action_type = action.get("action_type") or intent.action_type
+    elif action_type in intent_by_action:
+        intent.action_type, intent.intent = intent_by_action[action_type]
+
+    if action.get("target_location_id") or action.get("target_location_name"):
+        intent.target_location = action.get("target_location_id") or action.get("target_location_name")
+    if action.get("target_character_id") or action.get("target_character_name"):
+        intent.target_character = action.get("target_character_id") or action.get("target_character_name")
+
+    intent.confidence = max(intent.confidence, 95)
+    intent.contextual_hints = list({
+        *intent.contextual_hints,
+        "structured_menu_action",
+    })
+    intent.metadata["structured_menu_action"] = action
+    return intent
+
+
 async def handle_load_session(ws: WebSocket, payload: dict, db: DatabaseService, world_service):
     session_check = require_existing_session(
         db,
@@ -495,6 +532,7 @@ async def classify_player_intent_and_mode(
             "selection_number": selection_number,
             "selected_option": selected_option,
         })
+        resolved_intent = apply_structured_menu_selection(resolved_intent, selected_option)
         resolved_intent.contextual_hints = list({
             *resolved_intent.contextual_hints,
             "menu_selection_resolved",

@@ -451,6 +451,47 @@ class PlayerTurnFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(intent.metadata["selection_number"], 1)
         self.assertEqual(mode_plan.metadata["intent"], "dialogue")
 
+    async def test_structured_menu_selection_overrides_reclassified_target(self):
+        from unittest.mock import AsyncMock, patch
+        from app.main import classify_player_intent_and_mode
+
+        world = StubWorld()
+        world.db = SimpleNamespace(
+            get_session_events=lambda session_id, limit=8: [
+                SimpleNamespace(
+                    event_type="npc_action",
+                    description="1. 前往北门",
+                    story_data={
+                        "game_action_result": {
+                            "followup_actions": [
+                                {
+                                    "type": "suggest_movement",
+                                    "target_location_id": "secret_gate",
+                                    "target_location_name": "北门",
+                                },
+                            ],
+                        },
+                    },
+                )
+            ]
+        )
+
+        with patch("app.main.send_pipeline_update", new=AsyncMock()):
+            intent, _mode_service, mode_plan = await classify_player_intent_and_mode(
+                ws=object(),
+                input_text="1",
+                session_id="s1",
+                player_id="p1",
+                game_session=SimpleNamespace(game_mode="guided", session_metadata={}),
+                world_service=world,
+                character_service=StubCharacterService(),
+            )
+
+        self.assertEqual(intent.intent, "movement")
+        self.assertEqual(intent.target_location, "secret_gate")
+        self.assertIn("structured_menu_action", intent.contextual_hints)
+        self.assertEqual(mode_plan.metadata["intent"], "movement")
+
 
 class GameActionServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_low_confidence_intent_is_not_executed(self):
