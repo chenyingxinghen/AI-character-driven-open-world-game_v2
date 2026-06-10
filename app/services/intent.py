@@ -122,6 +122,7 @@ class IntentService:
             normalized,
             session_characters,
         )
+        implicit_nearby_character = self._single_nearby_character(nearby_characters)
         target_location = self._match_location(normalized, known_locations) or self._extract_location(text)
         sub_actions = self._split_compound_actions(text)
 
@@ -171,25 +172,33 @@ class IntentService:
             return self._result(text, "question", "guidance_request", 90, base_metadata, hints=["guidance"])
 
         if self.RELATIONSHIP_RE.search(normalized):
+            relationship_target = target_character or implicit_nearby_character
             return self._result(
                 text,
                 "question",
                 "relationship_query",
-                85,
+                85 if target_character else 80,
                 base_metadata,
-                target_character=target_character,
-                hints=["relationship"],
+                target_character=relationship_target,
+                hints=[
+                    "relationship",
+                    *([] if target_character or not relationship_target else ["implicit_nearby_target"]),
+                ],
             )
 
-        if self.STATUS_RE.search(normalized) and target_character:
+        if self.STATUS_RE.search(normalized) and (target_character or implicit_nearby_character):
+            status_target = target_character or implicit_nearby_character
             return self._result(
                 text,
                 "question",
                 "character_status",
-                85,
+                85 if target_character else 80,
                 base_metadata,
-                target_character=target_character,
-                hints=["character_status"],
+                target_character=status_target,
+                hints=[
+                    "character_status",
+                    *([] if target_character or not status_target else ["implicit_nearby_target"]),
+                ],
             )
 
         primary_sub_action = sub_actions[0] if len(sub_actions) > 1 else None
@@ -357,6 +366,11 @@ class IntentService:
             if normalized_id and normalized_id in normalized:
                 return char_id
         return None
+
+    def _single_nearby_character(self, nearby_characters: List[Any]) -> Optional[str]:
+        if len(nearby_characters) != 1:
+            return None
+        return getattr(nearby_characters[0], "id", None)
 
     def _match_location(self, normalized: str, locations: List[Dict[str, str]]) -> Optional[str]:
         for location in locations:

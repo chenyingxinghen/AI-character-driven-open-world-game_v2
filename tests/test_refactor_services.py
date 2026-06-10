@@ -141,6 +141,14 @@ class StubCharacterService:
         })()
 
 
+class MultiNearbyCharacterService(StubCharacterService):
+    def get_nearby_characters(self, location_id, session_id):
+        return [
+            type("Character", (), {"id": "elder", "name": "Elder"})(),
+            type("Character", (), {"id": "merchant", "name": "Merchant"})(),
+        ]
+
+
 class StubMemoryService:
     def get_all_relationships(self, character_id, session_id):
         if character_id == "elder":
@@ -329,6 +337,34 @@ class IntentServiceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result.intent, "dialogue")
         self.assertIsNone(result.target_location)
+
+    async def test_status_and_relationship_queries_use_single_nearby_character(self):
+        service = IntentService()
+        world = StubWorld()
+        characters = StubCharacterService()
+
+        status = await service.classify("查看他的状态", "s1", "p1", world, characters)
+        relationship = await service.classify("我们关系如何", "s1", "p1", world, characters)
+
+        self.assertEqual(status.intent, "character_status")
+        self.assertEqual(status.target_character, "elder")
+        self.assertIn("implicit_nearby_target", status.contextual_hints)
+        self.assertEqual(relationship.intent, "relationship_query")
+        self.assertEqual(relationship.target_character, "elder")
+        self.assertIn("implicit_nearby_target", relationship.contextual_hints)
+
+    async def test_status_query_does_not_guess_when_multiple_characters_are_nearby(self):
+        service = IntentService()
+        result = await service.classify(
+            "查看他的状态",
+            "s1",
+            "p1",
+            StubWorld(),
+            MultiNearbyCharacterService(),
+        )
+
+        self.assertNotEqual(result.intent, "character_status")
+        self.assertIsNone(result.target_character)
 
     async def test_extracts_explicit_creation_targets_with_high_confidence(self):
         service = IntentService()
