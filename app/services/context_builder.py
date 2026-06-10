@@ -71,10 +71,12 @@ class ContextBuilderService:
     def _compose_session_brief(self, session_id: str, events: List[Any]) -> str:
         ordered_events = list(reversed(events))
         recent_lines = self._render_recent_events(ordered_events)
+        playable_options = self._render_recent_playable_options(events)
         parts = [
             self._get_session_summary_text(session_id),
             self._get_latest_recap_text(session_id),
             "【最近事件与对话】\n" + "\n".join(recent_lines) if recent_lines else "",
+            "【最近可选行动】\n" + "\n".join(playable_options) if playable_options else "",
         ]
         return "\n".join(part for part in parts if part)
 
@@ -118,6 +120,30 @@ class ContextBuilderService:
                 dialogue_lines.append(f"- 对方：{description}")
 
         return dialogue_lines[-6:]
+
+    def _render_recent_playable_options(self, events: List[Any]) -> List[str]:
+        for event in events:
+            if event.event_type not in {"npc_action", "world_event"}:
+                continue
+            story_data = getattr(event, "story_data", None) or {}
+            action_result = story_data.get("game_action_result") or {}
+            followup_actions = action_result.get("followup_actions") or []
+            if not followup_actions:
+                continue
+
+            from app.services.reaction_renderer import ReactionRenderer
+
+            renderer = ReactionRenderer()
+            options: List[str] = []
+            for action in followup_actions[:4]:
+                if not isinstance(action, dict):
+                    continue
+                text = renderer.followup_text(action)
+                if text:
+                    options.append(f"{len(options) + 1}. {text}")
+            if options:
+                return options
+        return []
 
     def _event_signature(self, events: List[Any]) -> tuple[str | None, int]:
         if not events:

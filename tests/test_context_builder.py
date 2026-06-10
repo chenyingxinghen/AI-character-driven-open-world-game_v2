@@ -39,6 +39,39 @@ class ContextBuilderTests(unittest.TestCase):
         self.assertIn("玩家：钟楼有什么问题？", text)
         self.assertIn("当前玩家输入", text)
 
+    def test_build_agent_context_includes_recent_structured_playable_options(self):
+        db = StubDb()
+        db.events = [
+            SimpleNamespace(
+                id="e2",
+                event_type="npc_action",
+                description="你环顾四周。",
+                involved_character_ids=["dungeon_master"],
+                story_data={
+                    "game_action_result": {
+                        "followup_actions": [
+                            {"type": "suggest_dialogue", "target_character_id": "watcher", "target_character_name": "守望者"},
+                            {"type": "suggest_movement", "target_location_id": "bell_tower", "target_location_name": "钟楼"},
+                        ],
+                    },
+                },
+            ),
+            SimpleNamespace(
+                id="e1",
+                event_type="player_action",
+                description="观察周围",
+                involved_character_ids=["tester"],
+                story_data={},
+            ),
+        ]
+
+        service = ContextBuilderService(db)
+        text = service.build_agent_context("session-1", "1")
+
+        self.assertIn("最近可选行动", text)
+        self.assertIn("1. 与守望者交谈，获取更多线索", text)
+        self.assertIn("2. 前往钟楼", text)
+
     def test_build_dialogue_context_filters_recent_dialogue_for_target_character(self):
         db = StubDb()
         db.summary = SimpleNamespace(narrative_summary="你正在试探守望者是否隐瞒事实。")
