@@ -52,6 +52,10 @@ class GameActionService:
                     "可用行动示例：观察周围、前往某地、与角色交谈、查看角色状态、"
                     "询问剧情指引，或直接描述你想做的事。"
                 ),
+                followup_actions=[
+                    {"type": "suggest_observation", "reason": "system_help"},
+                    {"type": "suggest_guidance", "reason": "system_help"},
+                ],
             )
 
         if intent.intent == "observation":

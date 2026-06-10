@@ -564,6 +564,29 @@ class GameActionServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.handled)
         self.assertEqual(result.metadata["reason"], "missing_or_low_confidence_intent")
 
+    async def test_system_help_offers_playable_next_steps(self):
+        service = GameActionService()
+        intent = IntentClassification(
+            input_text="怎么玩",
+            action_type="system_query",
+            intent="system_help",
+            confidence=95,
+        )
+
+        result = await service.execute(
+            intent=intent,
+            session_id="s1",
+            player_id="p1",
+            world_service=StubWorld(),
+            character_service=StubCharacterService(),
+            memory_service=StubMemoryService(),
+        )
+
+        self.assertTrue(result.handled)
+        self.assertEqual(result.action, "system_help")
+        self.assertEqual(result.followup_actions[0]["type"], "suggest_observation")
+        self.assertEqual(result.followup_actions[1]["type"], "suggest_guidance")
+
     async def test_executes_observation_without_agent(self):
         service = GameActionService()
         intent = IntentClassification(
