@@ -371,6 +371,36 @@ class IntentServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.metadata["selection_number"], 1)
         self.assertEqual(result.metadata["resolved_input"], "继续问缇雅新人委托在哪里")
 
+    async def test_numeric_menu_selection_prefers_structured_followup_actions(self):
+        service = IntentService()
+        world = StubWorld()
+        world.db = SimpleNamespace(
+            get_session_events=lambda session_id, limit=8: [
+                SimpleNamespace(
+                    event_type="npc_action",
+                    description="1. 旧文本不应优先\n2. 旧文本也不应优先",
+                    story_data={
+                        "game_action_result": {
+                            "followup_actions": [
+                                {"type": "suggest_dialogue", "target_character_id": "elder", "target_character_name": "Elder"},
+                                {"type": "suggest_movement", "target_location_id": "market", "target_location_name": "Market"},
+                            ]
+                        }
+                    },
+                )
+            ]
+        )
+
+        result = await service.classify("2", "s1", "p1", world, StubCharacterService())
+
+        self.assertEqual(result.intent, "menu_selection")
+        self.assertEqual(result.metadata["resolved_input"], "前往Market")
+        self.assertEqual(result.metadata["selected_option"]["source"], "structured_followup")
+        self.assertEqual(
+            result.metadata["selected_option"]["action"]["target_location_id"],
+            "market",
+        )
+
     async def test_compound_input_uses_first_action_as_primary_intent(self):
         service = IntentService()
         result = await service.classify(

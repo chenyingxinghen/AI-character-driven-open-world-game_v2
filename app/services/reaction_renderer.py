@@ -64,12 +64,12 @@ class ReactionRenderer:
     def _format_followup_options(self, followup_actions: List[Dict[str, Any]]) -> List[str]:
         options: List[str] = []
         for action in followup_actions[:4]:
-            text = self._followup_text(action)
+            text = self.followup_text(action)
             if text:
                 options.append(f"{len(options) + 1}. {text}")
         return options
 
-    def _followup_text(self, action: Dict[str, Any]) -> str:
+    def followup_text(self, action: Dict[str, Any]) -> str:
         if action.get("text"):
             return str(action["text"]).strip()
 

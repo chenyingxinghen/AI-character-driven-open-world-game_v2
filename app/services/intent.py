@@ -478,10 +478,38 @@ class IntentService:
         for event in events:
             if event.event_type not in {"npc_action", "world_event"}:
                 continue
+            structured_options = self._extract_structured_menu_options(event)
+            if structured_options:
+                return structured_options
             options = self._parse_numbered_options(event.description)
             if options:
                 return options
         return []
+
+    def _extract_structured_menu_options(self, event: Any) -> List[Dict[str, Any]]:
+        story_data = getattr(event, "story_data", None) or {}
+        action_result = story_data.get("game_action_result") or {}
+        followup_actions = action_result.get("followup_actions") or []
+        if not followup_actions:
+            return []
+
+        from app.services.reaction_renderer import ReactionRenderer
+
+        renderer = ReactionRenderer()
+        options: List[Dict[str, Any]] = []
+        for action in followup_actions[:4]:
+            if not isinstance(action, dict):
+                continue
+            text = renderer.followup_text(action)
+            if not text:
+                continue
+            options.append({
+                "number": len(options) + 1,
+                "text": text,
+                "action": action,
+                "source": "structured_followup",
+            })
+        return options
 
     def _parse_numbered_options(self, text: str) -> List[Dict[str, Any]]:
         options = []
