@@ -682,6 +682,10 @@ class GameActionServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.state_effects[0]["type"], "create_character")
         self.assertEqual(result.state_effects[0]["name"], "守夜人")
         self.assertEqual(result.spawned_events[0]["entity"], "character")
+        self.assertEqual(result.followup_actions[0]["type"], "suggest_dialogue")
+        self.assertEqual(result.followup_actions[0]["target_character_id"], "守夜人")
+        self.assertEqual(result.followup_actions[0]["reason"], "new_character_created")
+        self.assertEqual(result.followup_actions[1]["type"], "suggest_status")
 
     async def test_character_creation_falls_back_when_current_location_is_missing(self):
         service = GameActionService()

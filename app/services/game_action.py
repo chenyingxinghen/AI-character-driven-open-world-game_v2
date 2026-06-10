@@ -365,6 +365,7 @@ class GameActionService:
             f"{', '.join(existing_names) if existing_names else '无'}"
         ).strip()
 
+        target_character_id = name.lower().replace(" ", "_")
         return self._handled(
             intent,
             "character_creation",
@@ -376,6 +377,7 @@ class GameActionService:
                 "allowed": True,
                 "created": True,
                 "target_character": name,
+                "target_character_id": target_character_id,
                 "location_id": location_id,
                 "archetype": archetype,
                 "context": context_with_chars,
@@ -402,6 +404,20 @@ class GameActionService:
                 "name": name,
                 "location_id": location_id,
             }],
+            followup_actions=[
+                {
+                    "type": "suggest_dialogue",
+                    "target_character_id": target_character_id,
+                    "target_character_name": name,
+                    "reason": "new_character_created",
+                },
+                {
+                    "type": "suggest_status",
+                    "target_character_id": target_character_id,
+                    "target_character_name": name,
+                    "reason": "new_character_created",
+                },
+            ],
         )
 
     async def _execute_location_creation(
