@@ -75,6 +75,17 @@ class StubWorldWithoutLocation(StubWorld):
         return None
 
 
+class MultiExitWorld(StubWorld):
+    async def get_current_location(self, session_id):
+        return type("Location", (), {
+            "id": "town_square",
+            "name": "Town Square",
+            "description": "A central plaza.",
+            "connections": ["market", "library", "blacksmith"],
+            "atmosphere": "busy",
+        })()
+
+
 class StubCharacterDB:
     def get_session_characters(self, session_id):
         return []
@@ -579,6 +590,33 @@ class GameActionServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.followup_actions[0]["target_character_name"], "Elder")
         self.assertEqual(result.followup_actions[1]["type"], "suggest_movement")
         self.assertEqual(result.followup_actions[2]["type"], "suggest_guidance")
+
+    async def test_observation_offers_multiple_nearby_characters_and_exits(self):
+        service = GameActionService()
+        intent = IntentClassification(
+            input_text="观察周围",
+            action_type="action",
+            intent="observation",
+            confidence=90,
+        )
+
+        result = await service.execute(
+            intent=intent,
+            session_id="s1",
+            player_id="p1",
+            world_service=MultiExitWorld(),
+            character_service=MultiNearbyCharacterService(),
+            memory_service=StubMemoryService(),
+        )
+
+        self.assertEqual(
+            [action["type"] for action in result.followup_actions[:4]],
+            ["suggest_dialogue", "suggest_dialogue", "suggest_movement", "suggest_movement"],
+        )
+        self.assertEqual(result.followup_actions[0]["target_character_id"], "elder")
+        self.assertEqual(result.followup_actions[1]["target_character_id"], "merchant")
+        self.assertEqual(result.followup_actions[2]["target_location_id"], "market")
+        self.assertEqual(result.followup_actions[3]["target_location_id"], "library")
 
     async def test_executes_movement_as_state_effect_without_updating_world(self):
         world = StubWorld()

@@ -58,20 +58,20 @@ class GameActionService:
             loc = await world_service.get_current_location(session_id)
             nearby = character_service.get_nearby_characters(loc.id, session_id) if loc else []
             followups = []
-            if nearby:
+            for character in nearby[:2]:
                 followups.append({
                     "type": "suggest_dialogue",
-                    "target_character_id": nearby[0].id,
-                    "target_character_name": nearby[0].name,
+                    "target_character_id": character.id,
+                    "target_character_name": character.name,
                 })
             if loc and getattr(loc, "connections", None):
-                first_connection = loc.connections[0]
-                target = await world_service.get_location(session_id, first_connection)
-                followups.append({
-                    "type": "suggest_movement",
-                    "target_location_id": first_connection,
-                    "target_location_name": target.name if target else first_connection,
-                })
+                for connection_id in loc.connections[:2]:
+                    target = await world_service.get_location(session_id, connection_id)
+                    followups.append({
+                        "type": "suggest_movement",
+                        "target_location_id": connection_id,
+                        "target_location_name": target.name if target else connection_id,
+                    })
             followups.append({"type": "suggest_guidance"})
             return self._handled(
                 intent,
