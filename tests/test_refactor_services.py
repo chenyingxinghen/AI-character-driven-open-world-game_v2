@@ -363,8 +363,9 @@ class IntentServiceTests(unittest.IsolatedAsyncioTestCase):
             MultiNearbyCharacterService(),
         )
 
-        self.assertNotEqual(result.intent, "character_status")
+        self.assertEqual(result.intent, "character_status")
         self.assertIsNone(result.target_character)
+        self.assertIn("ambiguous_character_target", result.contextual_hints)
 
     async def test_extracts_explicit_creation_targets_with_high_confidence(self):
         service = IntentService()
@@ -851,6 +852,35 @@ class GameActionServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("没有找到角色", result.response)
         self.assertFalse(result.metadata["found"])
 
+    async def test_character_status_without_target_returns_character_choices(self):
+        service = GameActionService()
+        intent = IntentClassification(
+            input_text="查看他的状态",
+            action_type="query",
+            intent="character_status",
+            confidence=80,
+            metadata={
+                "nearby_characters": [
+                    {"id": "elder", "name": "Elder"},
+                    {"id": "merchant", "name": "Merchant"},
+                ]
+            },
+        )
+
+        result = await service.execute(
+            intent=intent,
+            session_id="s1",
+            player_id="p1",
+            world_service=StubWorld(),
+            character_service=StubCharacterService(),
+            memory_service=StubMemoryService(),
+        )
+
+        self.assertTrue(result.handled)
+        self.assertEqual(result.metadata["reason"], "missing_target")
+        self.assertEqual(result.followup_actions[0]["type"], "suggest_status")
+        self.assertEqual(result.followup_actions[0]["target_character_id"], "elder")
+
     async def test_executes_relationship_query_without_llm(self):
         service = GameActionService()
         characters = StubCharacterService()
@@ -877,6 +907,35 @@ class GameActionServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.metadata["relationship_count"], 1)
         self.assertIn(("elder", "s1"), characters.character_lookup_calls)
         self.assertIn(("merchant", "s1"), characters.character_lookup_calls)
+
+    async def test_relationship_query_without_target_returns_relationship_choices(self):
+        service = GameActionService()
+        intent = IntentClassification(
+            input_text="关系如何",
+            action_type="query",
+            intent="relationship_query",
+            confidence=80,
+            metadata={
+                "nearby_characters": [
+                    {"id": "elder", "name": "Elder"},
+                    {"id": "merchant", "name": "Merchant"},
+                ]
+            },
+        )
+
+        result = await service.execute(
+            intent=intent,
+            session_id="s1",
+            player_id="p1",
+            world_service=StubWorld(),
+            character_service=StubCharacterService(),
+            memory_service=StubMemoryService(),
+        )
+
+        self.assertTrue(result.handled)
+        self.assertEqual(result.metadata["reason"], "missing_target")
+        self.assertEqual(result.followup_actions[0]["type"], "suggest_relationship")
+        self.assertEqual(result.followup_actions[0]["target_character_id"], "elder")
 
     async def test_character_status_uses_session_scoped_character_lookup(self):
         service = GameActionService()
@@ -1245,6 +1304,7 @@ class ReactionRendererTests(unittest.TestCase):
                 {"type": "suggest_dialogue", "target_character_name": "Elder"},
                 {"type": "suggest_movement", "target_location_name": "Market"},
                 {"type": "suggest_guidance"},
+                {"type": "suggest_relationship", "target_character_name": "Merchant"},
             ],
         }
 
@@ -1254,6 +1314,7 @@ class ReactionRendererTests(unittest.TestCase):
         self.assertIn("1. 与Elder交谈，获取更多线索", rendered.response)
         self.assertIn("2. 前往Market", rendered.response)
         self.assertIn("3. 查看当前剧情指引", rendered.response)
+        self.assertIn("4. 查看Merchant的关系", rendered.response)
 
     def test_renderer_formats_compound_followup_with_original_action_text(self):
         renderer = ReactionRenderer()

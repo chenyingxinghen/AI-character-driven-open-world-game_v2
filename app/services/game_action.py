@@ -121,10 +121,10 @@ class GameActionService:
                 game_mode_plan,
             )
 
-        if intent.intent == "character_status" and intent.target_character:
+        if intent.intent == "character_status":
             return self._execute_character_status(intent, session_id, character_service)
 
-        if intent.intent == "relationship_query" and intent.target_character:
+        if intent.intent == "relationship_query":
             return self._execute_relationship_query(intent, session_id, character_service, memory_service)
 
         return GameActionResult(
@@ -486,6 +486,16 @@ class GameActionService:
         session_id: str,
         character_service: Any,
     ) -> GameActionResult:
+        if not intent.target_character:
+            followups = self._character_choice_followups(intent, "suggest_status")
+            return self._handled(
+                intent,
+                "character_status",
+                "你想查看哪个角色的状态？",
+                {"target_character": None, "found": False, "reason": "missing_target"},
+                followup_actions=followups,
+            )
+
         character = character_service.get_character(intent.target_character, session_id=session_id)
         state = character_service.get_character_state(intent.target_character, session_id)
         if character and state:
@@ -516,6 +526,16 @@ class GameActionService:
         character_service: Any,
         memory_service: Any,
     ) -> GameActionResult:
+        if not intent.target_character:
+            followups = self._character_choice_followups(intent, "suggest_relationship")
+            return self._handled(
+                intent,
+                "relationship_query",
+                "你想查看哪个角色的关系？",
+                {"target_character": None, "relationship_count": 0, "reason": "missing_target"},
+                followup_actions=followups,
+            )
+
         character = character_service.get_character(intent.target_character, session_id=session_id)
         relationships = memory_service.get_all_relationships(intent.target_character, session_id)
         if not character:
@@ -539,6 +559,27 @@ class GameActionService:
             response,
             {"target_character": intent.target_character, "relationship_count": len(relationships or {})},
         )
+
+    def _character_choice_followups(
+        self,
+        intent: IntentClassification,
+        action_type: str,
+    ) -> List[Dict[str, Any]]:
+        followups: List[Dict[str, Any]] = []
+        for character in intent.metadata.get("nearby_characters", [])[:4]:
+            character_id = character.get("id")
+            character_name = character.get("name") or character_id
+            if not character_id:
+                continue
+            followups.append({
+                "type": action_type,
+                "target_character_id": character_id,
+                "target_character_name": character_name,
+                "reason": "clarify_character_target",
+            })
+        if not followups:
+            followups.append({"type": "suggest_observation", "reason": "missing_character_target"})
+        return followups
 
     def _handled(
         self,

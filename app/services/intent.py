@@ -183,10 +183,11 @@ class IntentService:
                 hints=[
                     "relationship",
                     *([] if target_character or not relationship_target else ["implicit_nearby_target"]),
+                    *(["ambiguous_character_target"] if not relationship_target else []),
                 ],
             )
 
-        if self.STATUS_RE.search(normalized) and (target_character or implicit_nearby_character):
+        if self.STATUS_RE.search(normalized):
             status_target = target_character or implicit_nearby_character
             return self._result(
                 text,
@@ -198,6 +199,7 @@ class IntentService:
                 hints=[
                     "character_status",
                     *([] if target_character or not status_target else ["implicit_nearby_target"]),
+                    *(["ambiguous_character_target"] if not status_target else []),
                 ],
             )
 

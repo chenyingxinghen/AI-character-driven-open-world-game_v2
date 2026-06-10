@@ -341,6 +341,7 @@ def apply_structured_menu_selection(intent, selected_option: Optional[dict]):
         "suggest_movement": ("action", "movement"),
         "suggest_guidance": ("question", "guidance_request"),
         "suggest_status": ("question", "character_status"),
+        "suggest_relationship": ("question", "relationship_query"),
     }
 
     if action_type == "continue_sub_action" and action.get("intent"):

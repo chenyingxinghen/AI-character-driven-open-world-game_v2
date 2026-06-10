@@ -94,6 +94,10 @@ class ReactionRenderer:
             target = action.get("target_character_name") or action.get("target_character_id")
             if target:
                 return f"查看{target}的状态"
+        if action_type == "suggest_relationship":
+            target = action.get("target_character_name") or action.get("target_character_id")
+            if target:
+                return f"查看{target}的关系"
         if reason == "unknown_location":
             return "观察周围，确认可前往的地点"
         return ""
