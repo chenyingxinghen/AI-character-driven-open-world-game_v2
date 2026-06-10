@@ -759,6 +759,10 @@ class GameActionServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.state_effects[0]["type"], "create_location")
         self.assertEqual(result.state_effects[0]["name"], "钟楼")
         self.assertEqual(result.spawned_events[0]["type"], "planned_spawn")
+        self.assertEqual(result.followup_actions[0]["type"], "suggest_movement")
+        self.assertEqual(result.followup_actions[0]["target_location_id"], "钟楼")
+        self.assertEqual(result.followup_actions[0]["reason"], "new_location_created")
+        self.assertEqual(result.followup_actions[1]["type"], "suggest_observation")
 
     async def test_executes_character_status_without_agent(self):
         service = GameActionService()

@@ -421,6 +421,7 @@ class GameActionService:
 
         name = intent.target_location or intent.metadata.get("name") or self._extract_creation_name(intent)
         current_location = await world_service.get_current_location(session_id)
+        target_location_id = name.lower().replace(" ", "_")
         return self._handled(
             intent,
             "location_creation",
@@ -432,6 +433,7 @@ class GameActionService:
                 "allowed": True,
                 "created": True,
                 "target_location": name,
+                "target_location_id": target_location_id,
                 "from_location": current_location.id if current_location else None,
             },
             observations=[{
@@ -451,6 +453,15 @@ class GameActionService:
                 "name": name,
                 "from_location": current_location.id if current_location else None,
             }],
+            followup_actions=[
+                {
+                    "type": "suggest_movement",
+                    "target_location_id": target_location_id,
+                    "target_location_name": name,
+                    "reason": "new_location_created",
+                },
+                {"type": "suggest_observation", "reason": "after_location_creation"},
+            ],
         )
 
     def _execute_character_status(
