@@ -11,7 +11,7 @@ def get_dialogue_guidance_prompt(character_name, current_location, target_outcom
 
 为{character_name}提供对话指导，告诉他们应该说什么或如何行动来达成预期的结果。
 
-请以JSON格式返回：
+只返回一个JSON对象，不要使用Markdown代码块或额外说明：
 {{
     "guidance_type": "subtle_hint/direct_suggestion/warning/...",
     "content": "角色应当表达的具体内容",

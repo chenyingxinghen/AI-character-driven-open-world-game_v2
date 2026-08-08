@@ -4,8 +4,11 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from app.agent.core import AgentContext, GameAgentResult, process_player_input
+from app.services.effects import EffectApplier, EffectApplyContext, EffectHandler
 from app.services.game_action import GameActionResult
 from app.services.reaction_renderer import ReactionRenderer, RenderedReaction
+from app.services.simulation import SimulationPipeline, SimulationResult, utc_now
+from app.services.world_turn import WorldTurnService, WorldTurnUpdate
 
 
 PostCommitCallback = Callable[["TurnPipelineResult"], Awaitable[None]]
@@ -17,222 +20,86 @@ class TurnPipelineResult:
     agent_result: GameAgentResult
     game_action_result: Optional[GameActionResult]
     committed_effects: List[Dict[str, Any]] = field(default_factory=list)
+    simulation_result: Optional[SimulationResult] = None
     mode_update: Any = None
     rendered_reaction: Optional[RenderedReaction] = None
 
 
-class EffectApplier:
-    """Single write boundary for per-turn state effects."""
+@dataclass(frozen=True)
+class TurnPipelinePolicy:
+    simulation_trigger: str = "player_turn"
+    suppress_simulation_errors: bool = True
+    suppress_world_turn_errors: bool = True
+    record_player_action_effect_type: str = "record_player_action"
+    player_action_player_id_key: str = "player_id"
+    player_action_input_text_key: str = "input_text"
+    player_action_intent_key: str = "intent"
+    player_action_game_mode_plan_key: str = "game_mode_plan"
+    record_npc_response_effect_type: str = "record_npc_response"
+    npc_response_response_key: str = "response"
+    npc_response_thought_key: str = "thought"
+    npc_response_mode_update_key: str = "mode_update"
+    npc_response_tool_stats_key: str = "tool_stats"
+    npc_response_action_plan_key: str = "action_plan"
+    npc_response_game_action_result_key: str = "game_action_result"
+    record_action_world_effect_type: str = "record_action_world_effect"
+    action_world_game_action_result_key: str = "game_action_result"
+    director_intervention_type_key: str = "intervention_type"
+    director_intervention_event_type: str = "event"
+    director_intervention_content_key: str = "content"
+    record_world_change_effect_type: str = "record_world_change"
+    world_change_description_key: str = "description"
+    world_change_source_key: str = "source"
+    world_change_source: str = "director"
+    world_change_payload_key: str = "payload"
+    world_change_payload_kind_key: str = "kind"
+    world_change_payload_kind: str = "director_world_event"
+    world_change_payload_intervention_key: str = "intervention"
 
-    async def apply(
-        self,
-        session_id: str,
-        effects: List[Dict[str, Any]],
-        world_service: Any,
-        character_service: Any,
-        event_log_service: Any = None,
-    ) -> List[Dict[str, Any]]:
-        applied: List[Dict[str, Any]] = []
-        for effect in effects:
-            effect_type = effect.get("type")
-            if effect_type == "record_player_action":
-                if event_log_service:
-                    event_log_service.record_player_action(
-                        session_id=session_id,
-                        player_id=effect.get("player_id", "player1"),
-                        input_text=effect.get("input_text", ""),
-                        intent=effect.get("intent"),
-                        game_mode_plan=effect.get("game_mode_plan"),
-                    )
-                    applied.append(effect)
-                continue
+    def build_player_action_effect(self, context: AgentContext, input_text: str) -> Dict[str, Any]:
+        return {
+            "type": self.record_player_action_effect_type,
+            self.player_action_player_id_key: context.player_id,
+            self.player_action_input_text_key: input_text,
+            self.player_action_intent_key: context.intent,
+            self.player_action_game_mode_plan_key: context.game_mode_plan,
+        }
 
-            if effect_type == "apply_mode_update":
-                mode_service = effect.get("game_mode_service")
-                db = effect.get("db")
-                if mode_service and db:
-                    mode_update = mode_service.apply_turn_result(
-                        plan=effect.get("plan"),
-                        intent=effect.get("intent"),
-                        input_text=effect.get("input_text", ""),
-                        session_id=session_id,
-                        director_service=effect.get("director_service"),
-                        db=db,
-                        event_log_service=event_log_service,
-                        persist=True,
-                    )
-                    applied.append({
-                        **effect,
-                        "mode_update": mode_update,
-                    })
-                continue
+    def build_npc_response_effect(self, agent_result: GameAgentResult, mode_update: Any) -> Dict[str, Any]:
+        return {
+            "type": self.record_npc_response_effect_type,
+            self.npc_response_response_key: agent_result.response,
+            self.npc_response_thought_key: agent_result.thought,
+            self.npc_response_mode_update_key: mode_update,
+            self.npc_response_tool_stats_key: getattr(agent_result, "tool_stats", {}),
+            self.npc_response_action_plan_key: getattr(agent_result, "action_plan", None),
+            self.npc_response_game_action_result_key: getattr(agent_result, "game_action_result", None),
+        }
 
-            if effect_type == "record_npc_response":
-                if event_log_service:
-                    event_log_service.record_npc_response(
-                        session_id=session_id,
-                        response=effect.get("response", ""),
-                        thought=effect.get("thought", ""),
-                        mode_update=effect.get("mode_update"),
-                        tool_stats=effect.get("tool_stats", {}),
-                        action_plan=effect.get("action_plan"),
-                        game_action_result=effect.get("game_action_result"),
-                    )
-                    applied.append(effect)
-                continue
+    def build_action_world_effect(self, agent_result: GameAgentResult) -> Dict[str, Any]:
+        return {
+            "type": self.record_action_world_effect_type,
+            self.action_world_game_action_result_key: getattr(agent_result, "game_action_result", None),
+        }
 
-            if effect_type == "record_action_world_effect":
-                if event_log_service:
-                    recorded = event_log_service.record_action_world_effect(
-                        session_id=session_id,
-                        game_action_result=effect.get("game_action_result"),
-                    )
-                    if recorded:
-                        applied.append({
-                            **effect,
-                            "recorded_event": recorded,
-                        })
-                continue
+    def should_record_director_event(self, agent_result: GameAgentResult) -> bool:
+        intervention = getattr(agent_result, "director_intervention", None)
+        return bool(
+            intervention
+            and intervention.get(self.director_intervention_type_key) == self.director_intervention_event_type
+        )
 
-            if effect_type == "record_world_change":
-                if event_log_service:
-                    recorded = event_log_service.record_world_change(
-                        session_id=session_id,
-                        description=effect.get("description", ""),
-                        source=effect.get("source", "world"),
-                        payload=effect.get("payload", {}),
-                    )
-                    applied.append({
-                        **effect,
-                        "recorded_event": recorded,
-                    })
-                continue
-
-            if effect_type == "save_director_intervention":
-                intervention = effect.get("intervention") or {}
-                director_service = effect.get("director_service")
-                db = (
-                    getattr(director_service, "db", None)
-                    if director_service
-                    else getattr(world_service, "db", None)
-                )
-                if db and hasattr(db, "save_intervention"):
-                    saved = db.save_intervention(
-                        session_id=session_id,
-                        intervention_type=intervention.get("intervention_type", "none"),
-                        content=intervention.get("content", ""),
-                        effectiveness=intervention.get("effectiveness", 0.5),
-                        reason=effect.get("reason", intervention.get("reason", "")),
-                    )
-                    applied.append({
-                        **effect,
-                        "intervention_id": getattr(saved, "id", None),
-                    })
-                continue
-
-            if effect_type == "move_player":
-                target_location_id = effect.get("target_location_id")
-                if target_location_id:
-                    world_service.move_player(session_id, target_location_id)
-                    applied.append(effect)
-                continue
-
-            if effect_type == "update_character_location":
-                character_id = effect.get("character_id")
-                target_location_id = effect.get("target_location_id")
-                if (
-                    character_id
-                    and target_location_id
-                    and hasattr(character_service, "db")
-                    and hasattr(character_service.db, "update_character_location")
-                ):
-                    character_service.db.update_character_location(character_id, session_id, target_location_id)
-                    applied.append(effect)
-                continue
-
-            if effect_type == "create_character":
-                created = await character_service.generate_character(
-                    name=effect.get("name", "unnamed"),
-                    archetype=effect.get("archetype", "villager"),
-                    session_id=session_id,
-                    player_id=effect.get("player_id", "player1"),
-                    location_id=effect.get("location_id"),
-                    context=effect.get("context", ""),
-                    establish_relationships=effect.get("establish_relationships", True),
-                )
-                if created:
-                    applied.append({
-                        **effect,
-                        "character_id": getattr(created, "id", effect.get("name")),
-                    })
-                continue
-
-            if effect_type == "create_location":
-                created = await world_service.generate_location(
-                    session_id,
-                    effect.get("name") or effect.get("target_location_id") or "unnamed",
-                )
-                if created:
-                    applied.append({
-                        **effect,
-                        "target_location_id": getattr(created, "id", effect.get("name")),
-                    })
-                continue
-
-            if effect_type == "store_memory":
-                memory_service = getattr(character_service, "memory_service", None)
-                if memory_service and hasattr(memory_service, "store_memory"):
-                    memory_service.store_memory(
-                        character_id=effect.get("character_id"),
-                        session_id=session_id,
-                        content=effect.get("content", ""),
-                        memory_type=effect.get("memory_type", "episodic"),
-                        importance=effect.get("importance", 0.5),
-                        emotional_intensity=effect.get("emotional_intensity", 0.3),
-                        related_character_ids=effect.get("related_character_ids"),
-                        location_id=effect.get("location_id"),
-                        tags=effect.get("tags"),
-                    )
-                    applied.append(effect)
-                continue
-
-            if effect_type == "save_character_state":
-                character_id = effect.get("character_id")
-                if character_id and hasattr(character_service, "db"):
-                    state = (
-                        character_service.get_character_state(character_id, session_id)
-                        if hasattr(character_service, "get_character_state")
-                        else None
-                    )
-                    emotional_state = effect.get("emotional_state")
-                    current_goals = effect.get("current_goals")
-                    last_action = effect.get("last_action")
-                    last_spoken = effect.get("last_spoken")
-
-                    if state:
-                        emotional_state = emotional_state or state.emotional_state.dict()
-                        current_goals = current_goals if current_goals is not None else state.current_goals
-                        last_action = last_action if last_action is not None else state.last_action
-                        last_spoken = last_spoken if last_spoken is not None else state.last_spoken
-
-                    if emotional_state is None:
-                        from app.models.character import EmotionalState
-                        emotional_state = EmotionalState().dict()
-                    if current_goals is None:
-                        current_goals = []
-
-                    character_service.db.save_character_state(
-                        character_id=character_id,
-                        session_id=session_id,
-                        emotional_state=emotional_state,
-                        current_goals=current_goals,
-                        last_action=last_action,
-                        last_spoken=last_spoken,
-                    )
-                    applied.append(effect)
-                continue
-
-        return applied
+    def build_director_world_change_effect(self, agent_result: GameAgentResult) -> Dict[str, Any]:
+        intervention = agent_result.director_intervention
+        return {
+            "type": self.record_world_change_effect_type,
+            self.world_change_description_key: intervention.get(self.director_intervention_content_key, ""),
+            self.world_change_source_key: self.world_change_source,
+            self.world_change_payload_key: {
+                self.world_change_payload_kind_key: self.world_change_payload_kind,
+                self.world_change_payload_intervention_key: intervention,
+            },
+        }
 
 
 class TurnPipeline:
@@ -240,9 +107,17 @@ class TurnPipeline:
         self,
         effect_applier: Optional[EffectApplier] = None,
         reaction_renderer: Optional[ReactionRenderer] = None,
+        world_turn_service: Optional[WorldTurnService] = None,
+        simulation_pipeline: Optional[SimulationPipeline] = None,
+        policy: Optional[TurnPipelinePolicy] = None,
     ):
+        self.policy = policy or TurnPipelinePolicy()
         self.effect_applier = effect_applier or EffectApplier()
         self.reaction_renderer = reaction_renderer or ReactionRenderer()
+        self.world_turn_service = world_turn_service or WorldTurnService()
+        self.simulation_pipeline = simulation_pipeline or SimulationPipeline(effect_applier=self.effect_applier)
+        if getattr(self.simulation_pipeline, "effect_applier", None) is None:
+            self.simulation_pipeline.effect_applier = self.effect_applier
 
     async def run(
         self,
@@ -256,6 +131,12 @@ class TurnPipeline:
         post_commit_callbacks: Optional[List[PostCommitCallback]] = None,
         process_func: Optional[TurnProcessor] = None,
     ) -> TurnPipelineResult:
+        simulation_result = await self._advance_due_simulation(
+            context=context,
+            world_service=world_service,
+            character_service=character_service,
+            event_log_service=event_log_service,
+        )
         processor = process_func or process_player_input
         agent_result = await processor(input_text, context)
         game_action_result = (
@@ -263,6 +144,14 @@ class TurnPipeline:
             if agent_result.game_action_result
             else None
         )
+        world_turn_update = await self._analyze_world_turn(
+            input_text=input_text,
+            context=context,
+            game_action_result=game_action_result,
+            world_service=world_service,
+            character_service=character_service,
+        )
+        self._merge_world_turn_update(agent_result, game_action_result, world_turn_update)
 
         rendered_reaction = self.reaction_renderer.render(
             agent_result=agent_result,
@@ -272,50 +161,27 @@ class TurnPipeline:
         agent_result.response = rendered_reaction.response
 
         effects_to_commit = [
-            {
-                "type": "record_player_action",
-                "player_id": context.player_id,
-                "input_text": input_text,
-                "intent": context.intent,
-                "game_mode_plan": context.game_mode_plan,
-            },
+            self.policy.build_player_action_effect(context, input_text),
             *([mode_update_effect] if mode_update_effect else []),
             *list(context.pending_state_effects),
-            {
-                "type": "record_npc_response",
-                "response": agent_result.response,
-                "thought": agent_result.thought,
-                "mode_update": mode_update,
-                "tool_stats": getattr(agent_result, "tool_stats", {}),
-                "action_plan": getattr(agent_result, "action_plan", None),
-                "game_action_result": getattr(agent_result, "game_action_result", None),
-            },
-            {
-                "type": "record_action_world_effect",
-                "game_action_result": getattr(agent_result, "game_action_result", None),
-            },
+            *world_turn_update.state_effects,
+            self.policy.build_npc_response_effect(agent_result, mode_update),
+            self.policy.build_action_world_effect(agent_result),
         ]
-        if (
-            getattr(agent_result, "director_intervention", None)
-            and agent_result.director_intervention.get("intervention_type") == "event"
-        ):
-            effects_to_commit.append({
-                "type": "record_world_change",
-                "description": agent_result.director_intervention.get("content", ""),
-                "source": "director",
-                "payload": {
-                    "kind": "director_world_event",
-                    "intervention": agent_result.director_intervention,
-                },
-            })
+        if self.policy.should_record_director_event(agent_result):
+            effects_to_commit.append(self.policy.build_director_world_change_effect(agent_result))
 
-        committed_effects = await self.effect_applier.apply(
+        turn_committed_effects = await self.effect_applier.apply(
             session_id=context.session_id,
             effects=effects_to_commit,
             world_service=world_service,
             character_service=character_service,
             event_log_service=event_log_service,
         )
+        committed_effects = [
+            *(simulation_result.committed_effects if simulation_result else []),
+            *turn_committed_effects,
+        ]
         if hasattr(agent_result, "applied_state_effects"):
             agent_result.applied_state_effects = committed_effects
 
@@ -323,6 +189,7 @@ class TurnPipeline:
             agent_result=agent_result,
             game_action_result=game_action_result,
             committed_effects=committed_effects,
+            simulation_result=simulation_result,
             mode_update=mode_update,
             rendered_reaction=rendered_reaction,
         )
@@ -331,3 +198,82 @@ class TurnPipeline:
             await callback(result)
 
         return result
+
+    async def _advance_due_simulation(
+        self,
+        context: AgentContext,
+        world_service: Any,
+        character_service: Any,
+        event_log_service: Any = None,
+    ) -> SimulationResult:
+        try:
+            return await self.simulation_pipeline.advance_due_ticks(
+                session_id=context.session_id,
+                wall_clock_now=utc_now(),
+                trigger=self.policy.simulation_trigger,
+                world_service=world_service,
+                character_service=character_service,
+                event_log_service=event_log_service,
+                commit=True,
+            )
+        except Exception:
+            if not self.policy.suppress_simulation_errors:
+                raise
+            return SimulationResult(
+                session_id=context.session_id,
+                trigger=self.policy.simulation_trigger,
+            )
+
+    async def _analyze_world_turn(
+        self,
+        input_text: str,
+        context: AgentContext,
+        game_action_result: Optional[GameActionResult],
+        world_service: Any,
+        character_service: Any,
+    ) -> WorldTurnUpdate:
+        try:
+            return await self.world_turn_service.analyze_turn(
+                input_text=input_text,
+                context=context,
+                game_action_result=game_action_result,
+                world_service=world_service,
+                character_service=character_service,
+            )
+        except Exception:
+            if not self.policy.suppress_world_turn_errors:
+                raise
+            return WorldTurnUpdate()
+
+    def _merge_world_turn_update(
+        self,
+        agent_result: GameAgentResult,
+        game_action_result: Optional[GameActionResult],
+        world_turn_update: WorldTurnUpdate,
+    ) -> None:
+        if not world_turn_update.visible_fragments and not game_action_result:
+            return
+
+        visible_suffix = "\n\n".join(
+            fragment.strip()
+            for fragment in world_turn_update.visible_fragments
+            if fragment and fragment.strip()
+        )
+
+        if game_action_result:
+            if visible_suffix:
+                base = (
+                    game_action_result.response_fragment
+                    or game_action_result.response
+                    or agent_result.response
+                    or ""
+                ).strip()
+                merged_response = "\n\n".join(part for part in [base, visible_suffix] if part)
+                game_action_result.response = merged_response
+                game_action_result.response_fragment = merged_response
+            game_action_result.spawned_events.extend(world_turn_update.spawned_events)
+            agent_result.game_action_result = game_action_result.model_dump()
+        elif visible_suffix:
+            agent_result.response = "\n\n".join(
+                part for part in [str(agent_result.response).strip(), visible_suffix] if part
+            )

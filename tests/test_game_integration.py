@@ -1,65 +1,103 @@
 import sys
-import os
-import asyncio
 import unittest
-try:
-    from loguru import logger
-except ModuleNotFoundError as exc:
-    raise unittest.SkipTest(f"optional integration test dependency missing: {exc.name}") from exc
+from pathlib import Path
+from types import SimpleNamespace
 
-# Add project root to path
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
-try:
-    from v2.app.services.world import WorldService
-    from v2.app.services.character import CharacterService
-    from v2.app.agent.core import game_agent, AgentContext, process_player_input
-except ModuleNotFoundError as exc:
-    raise unittest.SkipTest(f"optional integration test dependency missing: {exc.name}") from exc
+V2_ROOT = Path(__file__).resolve().parents[1]
+if str(V2_ROOT) not in sys.path:
+    sys.path.insert(0, str(V2_ROOT))
 
-async def test_game_integration():
-    logger.info("Initializing Services...")
-    world_service = WorldService()
-    character_service = CharacterService()
-    
-    # Create a character
-    char = character_service.create_character("Elder Orion", "wise_elder")
-    char.current_location_id = "town_square"
-    logger.info(f"Created character: {char.name} at {char.current_location_id}")
-    
-    # Context
-    ctx = AgentContext(
-        session_id="test_session",
-        player_id="test_player",
-        world_service=world_service,
-        character_service=character_service
-    )
-    
-    logger.info("--- Test 1: Get World State ---")
-    # We can invoke the tool directly or via agent
-    # Direct tool invocation for testing logic
-    # But let's try the agent processing
-    
-    # Mocking LLM response effectively requires mocking the model or using a real one
-    # If we use a real one, it might be slow or unpredictable.
-    # For this test, let's trust the LLMService is configured (which might be Ollama)
-    # If Ollama is not running, this might fail or fallback.
-    
-    # Let's try to run a simple input
-    logger.info("Sending input: 'Look around'")
-    result = await process_player_input("Look around", ctx)
-    logger.info(f"Agent Response: {result.response}")
-    logger.info(f"Tools Used: {result.tools_used}")
+from app.services.game_action import GameActionService
+from app.services.intent import IntentClassification
 
-    logger.info("--- Test 2: Move to Library ---")
-    logger.info("Sending input: 'Go to the library'")
-    result = await process_player_input("Go to the library", ctx)
-    logger.info(f"Agent Response: {result.response}")
-    
-    logger.info("--- Test 3: Check Location ---")
-    current_loc = world_service.get_current_location()
-    logger.info(f"Current Location Real Check: {current_loc.name}")
-    assert current_loc.id == "library"
+
+class SceneWorld:
+    def __init__(self):
+        self.locations = {
+            "town_square": SimpleNamespace(
+                id="town_square",
+                name="Town Square",
+                description="A lively square.",
+                connections=["market", "library"],
+            ),
+            "market": SimpleNamespace(
+                id="market",
+                name="Market",
+                description="Crowded stalls line the road.",
+                connections=["town_square"],
+            ),
+            "library": SimpleNamespace(
+                id="library",
+                name="Library",
+                description="Shelves climb toward a painted ceiling.",
+                connections=["town_square"],
+            ),
+        }
+
+    async def get_current_location(self, session_id):
+        return self.locations["town_square"]
+
+    async def get_location(self, session_id, location_id):
+        return self.locations.get(location_id)
+
+
+class SceneCharacters:
+    def get_nearby_characters(self, location_id, session_id):
+        return [
+            SimpleNamespace(id="elder", name="Elder Orion"),
+            SimpleNamespace(id="merchant", name="Merchant"),
+        ]
+
+
+class DeterministicGameIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_observation_and_movement_share_current_scene_contracts(self):
+        service = GameActionService()
+        world = SceneWorld()
+        characters = SceneCharacters()
+
+        observation = await service.execute(
+            intent=IntentClassification(
+                input_text="Look around",
+                action_type="observe",
+                intent="observation",
+                confidence=95,
+            ),
+            session_id="s1",
+            player_id="p1",
+            world_service=world,
+            character_service=characters,
+            memory_service=object(),
+        )
+        movement = await service.execute(
+            intent=IntentClassification(
+                input_text="Go to the market",
+                action_type="move",
+                intent="movement",
+                confidence=95,
+                target_location="market",
+            ),
+            session_id="s1",
+            player_id="p1",
+            world_service=world,
+            character_service=characters,
+            memory_service=object(),
+        )
+
+        self.assertTrue(observation.handled)
+        self.assertEqual(observation.action, "observation")
+        self.assertEqual(observation.followup_actions[0]["type"], "suggest_dialogue")
+        self.assertEqual(observation.followup_actions[0]["target_character_id"], "elder")
+        self.assertEqual(observation.followup_actions[2]["type"], "suggest_movement")
+        self.assertEqual(observation.followup_actions[2]["target_location_id"], "market")
+
+        self.assertTrue(movement.handled)
+        self.assertEqual(movement.action, "movement")
+        self.assertEqual(movement.metadata["target_location"], "market")
+        self.assertTrue(movement.metadata["success"])
+        self.assertEqual(movement.state_effects[0]["target_location_id"], "market")
+        self.assertEqual(movement.followup_actions[0]["type"], "suggest_observation")
+
 
 if __name__ == "__main__":
-    asyncio.run(test_game_integration())
+    unittest.main()

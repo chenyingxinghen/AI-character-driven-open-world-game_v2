@@ -50,7 +50,15 @@ class GameActionDialogueContextTests(unittest.IsolatedAsyncioTestCase):
             intent="dialogue",
             confidence=100,
             target_character="watcher",
-            metadata={"message": "告诉我钟楼的事"},
+            metadata={
+                "message": "告诉我钟楼的事",
+                "current_location_id": "square",
+                "available_locations": [
+                    {"id": "square", "name": "广场"},
+                    {"id": "clocktower", "name": "旧钟楼"},
+                ],
+                "nearby_characters": [{"id": "watcher", "name": "Watcher"}],
+            },
         )
 
         from unittest.mock import patch
@@ -77,6 +85,9 @@ class GameActionDialogueContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.state_effects[1]["last_spoken"], "我记得你刚才问过钟楼。")
         self.assertEqual(character_service.captured_context["session_summary"], "你正在调查钟楼异动。")
         self.assertEqual(len(character_service.captured_context["recent_dialogue"]), 2)
+        self.assertEqual(len(character_service.captured_context["available_locations"]), 1)
+        self.assertEqual(character_service.captured_context["available_locations"][0]["id"], "clocktower")
+        self.assertEqual(character_service.captured_context["nearby_characters"][0]["id"], "watcher")
 
 
 if __name__ == "__main__":

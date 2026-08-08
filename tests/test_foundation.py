@@ -1,39 +1,40 @@
-import sys
 import os
-import asyncio
 import unittest
-try:
-    from loguru import logger
-except ModuleNotFoundError as exc:
-    raise unittest.SkipTest(f"optional foundation test dependency missing: {exc.name}") from exc
+from unittest.mock import patch
 
-# Add project root to path
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
+from app.services.llm import LLMRuntimePolicy, LLMService
 
-try:
-    from v2.app.services.llm import LLMService
-    from v2.app.agent.core import game_agent, AgentContext
-except ModuleNotFoundError as exc:
-    raise unittest.SkipTest(f"optional foundation test dependency missing: {exc.name}") from exc
 
-async def test_agent_initialization():
-    logger.info("Testing LLMService...")
-    try:
-        model = LLMService.get_model()
-        logger.info(f"Model initialized: {model}")
-    except Exception as e:
-        logger.error(f"LLMService failed: {e}")
-        return
+class FakeModelFactory:
+    def __init__(self):
+        self.test_model_calls = []
 
-    logger.info("Testing Agent...")
-    try:
-        ctx = AgentContext(session_id="test", player_id="tester")
-        # We won't actually run the agent against the strict LLM if we can't ensure it's running/mocked,
-        # but we can check if the agent object is created.
-        logger.info(f"Agent initialized: {game_agent}")
-        # result = await game_agent.run("Hello", deps=ctx) # Uncomment to test actual generation
-    except Exception as e:
-        logger.error(f"Agent failed: {e}")
+    def build_test_model(self, model_type):
+        self.test_model_calls.append(model_type)
+        return {"model_type": model_type}
+
+    def build_chat_model(self, model_name, provider, settings):
+        raise AssertionError("foundation smoke test should not build a live chat model")
+
+
+class FoundationSmokeTests(unittest.TestCase):
+    def tearDown(self):
+        LLMService.reset_runtime()
+
+    def test_llm_service_uses_injected_test_model_factory(self):
+        factory = FakeModelFactory()
+        LLMService.configure_runtime(
+            runtime_policy=LLMRuntimePolicy(test_mode_env_key="FOUNDATION_TEST_MODE"),
+            model_factory=factory,
+            clear_cache=True,
+        )
+
+        with patch.dict(os.environ, {"FOUNDATION_TEST_MODE": "true"}, clear=False):
+            model = LLMService.get_model("sub")
+
+        self.assertEqual(model, {"model_type": "sub"})
+        self.assertEqual(factory.test_model_calls, ["sub"])
+
 
 if __name__ == "__main__":
-    asyncio.run(test_agent_initialization())
+    unittest.main()

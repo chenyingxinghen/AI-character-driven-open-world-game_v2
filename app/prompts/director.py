@@ -54,4 +54,18 @@ def get_story_outline_prompt(theme, setting, complexity):
 - 主要角色简介（如适用）
 
 请保持足够的开放性，让玩家能够做出有意义的选择。
-请将内容格式化为结构化的文本形式。"""
+只返回一个JSON对象，不要使用Markdown代码块或额外说明。格式如下：
+{{
+  "title": "故事标题",
+  "theme": "{theme}",
+  "setting": "{setting}",
+  "main_conflict": "核心冲突",
+  "acts": [
+    {{"number": 1, "title": "第一幕标题", "summary": "第一幕概述", "key_events": ["事件1", "事件2"]}}
+  ],
+  "key_characters": ["关键角色"],
+  "story_beats": [
+    {{"title": "剧情节拍标题", "description": "可在游戏中触发的剧情节拍", "beat_type": "minor", "completion_conditions": ["完成条件"]}}
+  ],
+  "current_act": 1
+}}"""

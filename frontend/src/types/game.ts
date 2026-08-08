@@ -56,7 +56,7 @@ export interface WorldState {
 export interface PipelineStep {
     id: string;
     label: string;
-    status: 'idle' | 'processing' | 'completed' | 'error';
+    status: 'idle' | 'queued' | 'processing' | 'completed' | 'error';
     message?: string;
 }
 
@@ -70,18 +70,40 @@ export interface WorldSettings {
     locale: string;
 }
 
+export type LogRole = 'player' | 'agent' | 'system' | 'narrator';
+
 export interface LogMessage {
     id: string;
-    role: 'player' | 'agent' | 'system' | 'narrator';
+    role: LogRole;
     sender?: string;
     content: string;
     timestamp: number;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     metadata?: any;
     thought?: string; // For agent logic transparency
 }
 
+export type FollowupActionType =
+    | 'continue_sub_action'
+    | 'suggest_observation'
+    | 'suggest_dialogue'
+    | 'suggest_movement'
+    | 'suggest_guidance'
+    | 'suggest_status'
+    | 'suggest_relationship';
+
+export interface FollowupAction {
+    type?: FollowupActionType | string;
+    text?: string;
+    target_character_name?: string;
+    target_character_id?: string;
+    target_location_name?: string;
+    target_location_id?: string;
+}
+
 export interface WebSocketMessage {
     type: string;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     payload: any;
 }
 
@@ -93,6 +115,7 @@ export interface GameEventEnvelope {
     event_type: 'player_action' | 'npc_action' | 'world_event' | string;
     source: string;
     summary: string;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     payload: Record<string, any>;
     created_at?: string;
 }
@@ -102,9 +125,13 @@ export interface ReplayTurn {
     player_event?: GameEventEnvelope | null;
     response_event?: GameEventEnvelope | null;
     world_events: GameEventEnvelope[];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     intent?: Record<string, any> | null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     game_mode_plan?: Record<string, any> | null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     mode_update?: Record<string, any> | null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     game_action_result?: Record<string, any> | null;
     started_at?: string | null;
     completed_at?: string | null;

@@ -1,5 +1,5 @@
 import { useGameStore } from "../store/gameStore"
-import { CheckCircle2, Circle, Loader2, AlertCircle } from "lucide-react"
+import { CheckCircle2, Circle, Loader2, AlertCircle, Clock3 } from "lucide-react"
 
 export function PipelineStatus() {
     const { pipelineSteps } = useGameStore()
@@ -12,17 +12,18 @@ export function PipelineStatus() {
                     <div key={step.id} className="flex items-center gap-3">
                         <div className="shrink-0">
                             {step.status === 'completed' && <CheckCircle2 size={16} className="text-green-400" />}
+                            {step.status === 'queued' && <Clock3 size={16} className="text-amber-300" />}
                             {step.status === 'processing' && <Loader2 size={16} className="text-purple-400 animate-spin" />}
                             {step.status === 'error' && <AlertCircle size={16} className="text-red-400" />}
                             {step.status === 'idle' && <Circle size={16} className="text-white/10" />}
                         </div>
                         <div className="flex-1 min-w-0">
-                            <div className={`text-xs font-medium transition-colors ${step.status === 'idle' ? 'text-white/20' : 'text-white/80'
-                                }`}>
+                            <div className={`text-xs font-medium transition-colors ${getStepTextColor(step.status)}`}>
                                 {step.label}
                             </div>
-                            {step.status === 'processing' && step.message && (
-                                <div className="text-[10px] text-white/40 truncate animate-pulse mt-0.5">
+                            {(step.status === 'processing' || step.status === 'queued') && step.message && (
+                                <div className={`text-[10px] truncate mt-0.5 ${step.status === 'processing' ? 'text-white/40 animate-pulse' : 'text-amber-200/50'
+                                    }`}>
                                     {step.message}
                                 </div>
                             )}
@@ -32,4 +33,10 @@ export function PipelineStatus() {
             </div>
         </div>
     )
+}
+
+function getStepTextColor(status: string) {
+    if (status === 'idle') return 'text-white/20'
+    if (status === 'queued') return 'text-amber-200'
+    return 'text-white/80'
 }

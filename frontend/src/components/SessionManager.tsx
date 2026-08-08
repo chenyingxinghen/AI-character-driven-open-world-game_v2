@@ -1,12 +1,13 @@
 import { useState } from "react"
 import { gameSocket } from "../services/websocket"
 import { useGameStore } from "../store/gameStore"
-import { Play, Sparkles, Map, Globe, Cpu, User, History, Plus, Trash2 } from "lucide-react"
+import { Play, Sparkles, Map, Globe, Cpu, User, History, Plus, Trash2, Loader2 } from "lucide-react"
 
 export function SessionManager() {
-    const { user, userSessions } = useGameStore()
+    const { user, userSessions, isConnected, sessionRequestInFlight, setSessionRequestInFlight } = useGameStore()
     const [view, setView] = useState<'login' | 'dashboard' | 'create'>(user ? 'dashboard' : 'login')
     const [username, setUsername] = useState(user?.username || "")
+    const [pendingSessionId, setPendingSessionId] = useState<string | null>(null)
     const [settings, setSettings] = useState({
         sessionName: "幽光密林之行",
         worldDescription: "",
@@ -18,27 +19,39 @@ export function SessionManager() {
     })
 
     const handleLogin = () => {
-        if (!username.trim()) return
-        gameSocket.send('login', { username })
-        setView('dashboard')
+        if (!username.trim() || !isConnected) return
+        if (gameSocket.send('login', { username })) {
+            setView('dashboard')
+        }
     }
 
     const handleStart = () => {
-        if (!settings.sessionName.trim()) return
-        gameSocket.send('create_session', { ...settings, userId: user?.id || 'guest_id' })
+        if (!settings.sessionName.trim() || sessionRequestInFlight) return
+        setPendingSessionId(null)
+        if (gameSocket.send('create_session', { ...settings, userId: user?.id || 'guest_id' })) {
+            setSessionRequestInFlight(true)
+        }
     }
 
 
     const loadSession = (id: string) => {
-        gameSocket.send('load_session', { sessionId: id })
+        if (sessionRequestInFlight) return
+        setPendingSessionId(id)
+        if (gameSocket.send('load_session', { sessionId: id })) {
+            setSessionRequestInFlight(true)
+        }
     }
 
     const deleteSession = (id: string, sessionName: string) => {
+        if (sessionRequestInFlight) return
         if (confirm(`确定要删除会话 "${sessionName}" 吗？此操作不可撤销。`)) {
-            gameSocket.send('delete_session', { 
+            setPendingSessionId(id)
+            if (gameSocket.send('delete_session', { 
                 sessionId: id, 
                 userId: user?.id || 'guest_id' 
-            })
+            })) {
+                setSessionRequestInFlight(true)
+            }
         }
     }
 
@@ -70,7 +83,7 @@ export function SessionManager() {
 
                         <button
                             onClick={handleLogin}
-                            disabled={!username.trim()}
+                            disabled={!username.trim() || !isConnected}
                             className="w-full py-4 bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 disabled:opacity-30 text-white rounded-xl font-bold transition-all flex items-center justify-center gap-3 group shadow-xl shadow-purple-500/20"
                         >
                             <span className="tracking-widest">CONNECT TO CORE</span>
@@ -93,7 +106,8 @@ export function SessionManager() {
                         </div>
                         <button
                             onClick={() => setView('create')}
-                            className="bg-white/10 hover:bg-white/20 p-3 rounded-xl transition-all border border-white/10 flex items-center gap-2 group"
+                            disabled={sessionRequestInFlight}
+                            className="bg-white/10 hover:bg-white/20 p-3 rounded-xl transition-all border border-white/10 flex items-center gap-2 group disabled:opacity-40 disabled:cursor-not-allowed"
                         >
                             <Plus size={18} className="text-purple-400 group-hover:scale-110 transition-transform" />
                             <span className="text-[10px] font-bold uppercase tracking-widest">New Journey</span>
@@ -114,22 +128,28 @@ export function SessionManager() {
                                 >
                                     <button
                                         onClick={() => loadSession(session.id)}
-                                        className="flex-1 text-left flex justify-between items-center"
+                                        disabled={sessionRequestInFlight}
+                                        className="flex-1 text-left flex justify-between items-center disabled:cursor-wait"
                                     >
                                         <div>
                                             <div className="font-bold text-white group-hover:text-purple-300 transition-colors uppercase tracking-tight">{session.session_name}</div>
-                                            <div className="text-[10px] text-white/30 mt-1 uppercase font-bold tracking-widest">{new Date(session.last_activity).toLocaleDateString()} • {session.game_mode}</div>
+                                            <div className="text-[10px] text-white/30 mt-1 uppercase font-bold tracking-widest">{formatSessionDate(session.last_activity)} • {session.game_mode}</div>
                                         </div>
                                         <div className="p-3 rounded-lg bg-black/40 opacity-0 group-hover:opacity-100 transition-all translate-x-4 group-hover:translate-x-0 mr-2">
-                                            <Play size={14} className="text-purple-400" />
+                                            {sessionRequestInFlight && pendingSessionId === session.id ? (
+                                                <Loader2 size={14} className="text-purple-300 animate-spin" />
+                                            ) : (
+                                                <Play size={14} className="text-purple-400" />
+                                            )}
                                         </div>
                                     </button>
                                     <button
                                         onClick={(e) => {
                                             e.stopPropagation();
-                                            deleteSession(session.id, session.session_name);
+                                            deleteSession(session.id, session.session_name || "未命名会话");
                                         }}
-                                        className="p-3 rounded-lg bg-red-500/10 border border-red-500/20 hover:bg-red-500/20 hover:border-red-500/40 transition-all opacity-0 group-hover:opacity-100 translate-x-4 group-hover:translate-x-0 flex items-center gap-2"
+                                        disabled={sessionRequestInFlight}
+                                        className="p-3 rounded-lg bg-red-500/10 border border-red-500/20 hover:bg-red-500/20 hover:border-red-500/40 transition-all opacity-0 group-hover:opacity-100 translate-x-4 group-hover:translate-x-0 flex items-center gap-2 disabled:cursor-not-allowed disabled:opacity-30"
                                         title="删除会话"
                                     >
                                         <Trash2 size={14} className="text-red-400" />
@@ -153,7 +173,8 @@ export function SessionManager() {
                 <div className="flex items-center gap-4 mb-2">
                     <button
                         onClick={() => setView('dashboard')}
-                        className="text-white/40 hover:text-white transition-colors uppercase text-[10px] font-black tracking-[0.2em] border border-white/10 px-3 py-1.5 rounded-lg flex items-center gap-2"
+                        disabled={sessionRequestInFlight}
+                        className="text-white/40 hover:text-white transition-colors uppercase text-[10px] font-black tracking-[0.2em] border border-white/10 px-3 py-1.5 rounded-lg flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                         <History size={12} /> 返回记录
                     </button>
@@ -178,6 +199,7 @@ export function SessionManager() {
                                 type="text"
                                 value={settings.sessionName}
                                 onChange={(e) => setSettings({ ...settings, sessionName: e.target.value })}
+                                disabled={sessionRequestInFlight}
                                 className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 focus:outline-none focus:ring-2 focus:ring-purple-500/30 transition-all text-white placeholder:text-white/10"
                                 placeholder="e.g. The Lost City"
                             />
@@ -190,6 +212,7 @@ export function SessionManager() {
                             <textarea
                                 value={settings.inspiration}
                                 onChange={(e) => setSettings({ ...settings, inspiration: e.target.value })}
+                                disabled={sessionRequestInFlight}
                                 className="w-full h-24 bg-white/5 border border-white/10 rounded-xl px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all text-white resize-none text-xs placeholder:text-white/10 leading-relaxed"
                                 placeholder="Key themes, mood, or specific elements..."
                             />
@@ -202,6 +225,7 @@ export function SessionManager() {
                             <select
                                 value={settings.locale}
                                 onChange={(e) => setSettings({ ...settings, locale: e.target.value })}
+                                disabled={sessionRequestInFlight}
                                 className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 focus:outline-none focus:ring-2 focus:ring-green-500/30 transition-all text-white appearance-none cursor-pointer text-xs"
                             >
                                 <option value="zh" className="bg-slate-900">Chinese (Simplified)</option>
@@ -219,6 +243,7 @@ export function SessionManager() {
                             <select
                                 value={settings.setting}
                                 onChange={(e) => setSettings({ ...settings, setting: e.target.value })}
+                                disabled={sessionRequestInFlight}
                                 className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-3 focus:outline-none focus:ring-2 focus:ring-pink-500/30 transition-all text-white appearance-none cursor-pointer text-xs"
                             >
                                 <option value="fantasy" className="bg-slate-900">High Fantasy</option>
@@ -239,7 +264,8 @@ export function SessionManager() {
                                     <button
                                         key={mode.id}
                                         onClick={() => setSettings({ ...settings, gameMode: mode.id })}
-                                        className={`text-left p-3 rounded-xl border transition-all ${settings.gameMode === mode.id
+                                        disabled={sessionRequestInFlight}
+                                        className={`text-left p-3 rounded-xl border transition-all disabled:cursor-not-allowed ${settings.gameMode === mode.id
                                             ? 'bg-purple-500/20 border-purple-500/50 text-white'
                                             : 'bg-white/5 border-white/5 text-white/40 hover:bg-white/10'
                                             }`}
@@ -256,11 +282,16 @@ export function SessionManager() {
                 <div className="pt-4">
                     <button
                         onClick={handleStart}
-                        disabled={!settings.sessionName.trim()}
+                        disabled={!settings.sessionName.trim() || sessionRequestInFlight}
+                        aria-busy={sessionRequestInFlight}
                         className="w-full py-5 bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 disabled:opacity-30 disabled:cursor-not-allowed text-white rounded-xl font-black tracking-[0.2em] transition-all flex items-center justify-center gap-3 group shadow-xl shadow-purple-500/20 uppercase"
                     >
-                        <span>Initiate Manifestation</span>
-                        <Play size={20} className="fill-current group-hover:translate-x-1 transition-transform" />
+                        <span>{sessionRequestInFlight ? "正在构建入口" : "Initiate Manifestation"}</span>
+                        {sessionRequestInFlight ? (
+                            <Loader2 size={20} className="animate-spin" />
+                        ) : (
+                            <Play size={20} className="fill-current group-hover:translate-x-1 transition-transform" />
+                        )}
                     </button>
                 </div>
             </div>
@@ -268,3 +299,7 @@ export function SessionManager() {
     )
 }
 
+function formatSessionDate(value?: string | null) {
+    if (!value) return "未记录"
+    return new Date(value).toLocaleDateString()
+}

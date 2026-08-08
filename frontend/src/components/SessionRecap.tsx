@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useGameStore } from '../store/gameStore';
 import { BookOpen, Clock, Users, MapPin, ChevronDown, ChevronUp, Sparkles } from 'lucide-react';
 import { cn } from '../lib/utils';
+import { type CharacterDevelopment, type SessionRecap as SessionRecapData, type SessionSummary } from '../types/game';
 
 export function SessionRecap() {
     const { sessionRecaps, sessionSummary } = useGameStore();
@@ -78,7 +79,7 @@ function RecapList({
     expandedId, 
     onToggleExpand 
 }: { 
-    recaps: any[]; 
+    recaps: SessionRecapData[];
     expandedId: string | null; 
     onToggleExpand: (id: string | null) => void; 
 }) {
@@ -111,7 +112,7 @@ function RecapCard({
     isExpanded, 
     onToggle 
 }: { 
-    recap: any; 
+    recap: SessionRecapData;
     isExpanded: boolean; 
     onToggle: () => void; 
 }) {
@@ -182,7 +183,7 @@ function RecapCard({
                         <div>
                             <h4 className="text-sm font-bold text-white/60 mb-2 uppercase tracking-wider">角色发展</h4>
                             <div className="space-y-2">
-                                {recap.characterDevelopments.map((dev: any, idx: number) => (
+                                {recap.characterDevelopments.map((dev: CharacterDevelopment, idx: number) => (
                                     <div key={idx} className="text-sm bg-white/5 rounded p-2">
                                         <div className="font-medium text-white/90">{dev.characterId}</div>
                                         <div className="text-white/60 text-xs mt-1">{dev.developmentNote}</div>
@@ -197,7 +198,7 @@ function RecapCard({
     );
 }
 
-function SummaryView({ summary }: { summary: any }) {
+function SummaryView({ summary }: { summary: SessionSummary | null }) {
     if (!summary) {
         return (
             <div className="text-center py-8">
@@ -275,15 +276,20 @@ function SummaryView({ summary }: { summary: any }) {
             <div className="pt-3 border-t border-white/10 text-xs text-white/40">
                 <div className="flex justify-between">
                     <span>开始时间:</span>
-                    <span>{new Date(summary.firstEventTime).toLocaleString('zh-CN')}</span>
+                    <span>{formatOptionalDateTime(summary.firstEventTime)}</span>
                 </div>
                 <div className="flex justify-between mt-1">
                     <span>最后活动:</span>
-                    <span>{new Date(summary.lastEventTime).toLocaleString('zh-CN')}</span>
+                    <span>{formatOptionalDateTime(summary.lastEventTime)}</span>
                 </div>
             </div>
         </div>
     );
+}
+
+function formatOptionalDateTime(value?: string) {
+    if (!value) return "未记录"
+    return new Date(value).toLocaleString('zh-CN')
 }
 
 function StatCard({ 

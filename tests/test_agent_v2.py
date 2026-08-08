@@ -1,51 +1,73 @@
-import asyncio
-import os
-from dotenv import load_dotenv
 import sys
-import os
 import unittest
-import pytest
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-try:
-    from app.agent.core import process_player_input, AgentContext
-    from app.state import get_world_service, get_character_service
-except ModuleNotFoundError as exc:
-    raise unittest.SkipTest(f"optional agent test dependency missing: {exc.name}") from exc
-
-# Load dotenv from root
-env_path = os.path.join(os.path.dirname(__file__), '../../.env')
-load_dotenv(dotenv_path=env_path)
+from pathlib import Path
+from types import SimpleNamespace
 
 
-@pytest.mark.skip(reason="manual live-agent smoke; run this module directly when needed")
-async def test_agent():
-    print("--- Starting Python V2 Agent Test ---")
-    
-    # Initialize services
-    world_service = get_world_service()
-    character_service = get_character_service()
-    
-    context = AgentContext(
-        session_id="test_session_123",
-        player_id="test_player_456",
-        world_service=world_service,
-        character_service=character_service
-    )
-    
-    # Test case 1: General query
-    print("\nTest Case 1: General Query")
-    result = await process_player_input("Where am I?", context)
-    print(f"Thought: {result.thought}")
-    print(f"Response: {result.response}")
-    print(f"Tools Used: {result.tools_used}")
-    
-    # Test case 2: Movement
-    print("\nTest Case 2: Movement")
-    result = await process_player_input("Go to the Forest", context)
-    print(f"Thought: {result.thought}")
-    print(f"Response: {result.response}")
-    print(f"Tools Used: {result.tools_used}")
+V2_ROOT = Path(__file__).resolve().parents[1]
+if str(V2_ROOT) not in sys.path:
+    sys.path.insert(0, str(V2_ROOT))
+
+from app.agent.core import AgentContext, process_player_input
+from app.services.intent import IntentClassification
+
+
+class AgentWorld:
+    async def get_current_location(self, session_id):
+        return SimpleNamespace(
+            id="town_square",
+            name="Town Square",
+            description="A bright square with routes outward.",
+            connections=["library"],
+        )
+
+    async def get_location(self, session_id, location_id):
+        if location_id == "library":
+            return SimpleNamespace(
+                id="library",
+                name="Library",
+                description="A quiet library.",
+                connections=["town_square"],
+            )
+        return None
+
+
+class AgentCharacters:
+    def get_nearby_characters(self, location_id, session_id):
+        return [SimpleNamespace(id="elder", name="Elder Orion")]
+
+
+class AgentEntrypointTests(unittest.IsolatedAsyncioTestCase):
+    async def test_process_player_input_uses_deterministic_action_path_without_live_agent(self):
+        intent = IntentClassification(
+            input_text="Look around",
+            action_type="observe",
+            intent="observation",
+            confidence=95,
+        )
+        context = AgentContext(
+            session_id="s1",
+            player_id="p1",
+            world_service=AgentWorld(),
+            character_service=AgentCharacters(),
+            memory_service=object(),
+            director_service=None,
+            intent=intent,
+        )
+
+        result = await process_player_input("Look around", context)
+
+        self.assertIn("Town Square", result.response)
+        self.assertIn("A bright square with routes outward.", result.response)
+        self.assertIn("Library", result.response)
+        self.assertIn("Elder Orion", result.response)
+        self.assertEqual(result.thought, "Reasoning disabled")
+        self.assertEqual(result.tools_used, ["game_action_observation"])
+        self.assertEqual(result.tool_stats["success_rate"], 100)
+        self.assertEqual(result.pipeline_events[1]["message"], "Director skipped for deterministic action")
+        self.assertEqual(context.last_game_action_result["action"], "observation")
+        self.assertEqual(context.current_action_plan["tool_call_sequence"][0]["tool_name"], "get_world_state")
+
 
 if __name__ == "__main__":
-    print("NOTE: Ensure Ollama is running locally for this test to succeed.")
-    asyncio.run(test_agent())
+    unittest.main()

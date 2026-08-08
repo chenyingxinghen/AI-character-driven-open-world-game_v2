@@ -2,6 +2,7 @@
 Memory Service for character memory management.
 Handles storage, retrieval, and decay of character memories.
 """
+from dataclasses import dataclass
 import re
 from typing import List, Optional, Dict
 from loguru import logger
@@ -15,20 +16,64 @@ from app.models.character import (
 from app.services.database import DatabaseService
 
 
+@dataclass(frozen=True)
+class MemoryPromptPolicy:
+    no_memories_text: str = "No significant memories."
+    no_relationships_text: str = "No established relationships."
+    memory_context_header: str = "Relevant recalled memories:"
+    emotional_anchors_header: str = "Emotional anchors:"
+    emotional_anchor_threshold: float = 0.7
+    relevance_candidate_multiplier: int = 4
+    min_relevance_candidates: int = 20
+    recent_context_minimum: int = 2
+    no_context_importance_weight: float = 0.4
+    no_context_strength_weight: float = 0.4
+    no_context_emotional_weight: float = 0.2
+    content_overlap_weight: float = 3.0
+    tag_overlap_weight: float = 2.0
+    related_character_overlap_weight: float = 2.0
+    importance_weight: float = 1.5
+    strength_weight: float = 1.2
+    emotional_intensity_weight: float = 1.0
+
+    def candidate_limit(self, requested_limit: int) -> int:
+        return max(requested_limit * self.relevance_candidate_multiplier, self.min_relevance_candidates)
+
+    def recent_limit(self, requested_limit: int) -> int:
+        return max(self.recent_context_minimum, requested_limit // 2)
+
+
+@dataclass(frozen=True)
+class MemoryRuntimePolicy:
+    default_memory_type: str = MemoryType.EPISODIC
+    default_importance: float = 0.5
+    default_emotional_intensity: float = 0.3
+    memories_about_fallback_limit: int = 50
+    memory_decay_scan_limit: int = 1000
+    default_relationship_intensity: float = 0.1
+
+
 class MemoryService:
     """Service for managing character memories."""
-    
-    def __init__(self):
-        self.db = DatabaseService.get_instance()
-    
+
+    def __init__(
+        self,
+        db: Optional[DatabaseService] = None,
+        prompt_policy: Optional[MemoryPromptPolicy] = None,
+        runtime_policy: Optional[MemoryRuntimePolicy] = None,
+    ):
+        self.db = db or DatabaseService.get_instance()
+        self.prompt_policy = prompt_policy or MemoryPromptPolicy()
+        self.runtime_policy = runtime_policy or MemoryRuntimePolicy()
+
     def store_memory(
-        self, 
-        character_id: str, 
+        self,
+        character_id: str,
         session_id: str,
         content: str,
-        memory_type: str = MemoryType.EPISODIC,
-        importance: float = 0.5,
-        emotional_intensity: float = 0.3,
+        memory_type: Optional[str] = None,
+        importance: Optional[float] = None,
+        emotional_intensity: Optional[float] = None,
         related_character_ids: Optional[List[str]] = None,
         location_id: Optional[str] = None,
         tags: Optional[List[str]] = None
@@ -38,16 +83,24 @@ class MemoryService:
             character_id=character_id,
             session_id=session_id,
             content=content,
-            memory_type=memory_type,
-            importance=importance,
-            emotional_intensity=emotional_intensity,
+            memory_type=memory_type or self.runtime_policy.default_memory_type,
+            importance=(
+                importance
+                if importance is not None
+                else self.runtime_policy.default_importance
+            ),
+            emotional_intensity=(
+                emotional_intensity
+                if emotional_intensity is not None
+                else self.runtime_policy.default_emotional_intensity
+            ),
             related_character_ids=related_character_ids,
             location_id=location_id,
             tags=tags
         )
         
         # Convert to domain model
-        return CharacterMemory(**db_memory.dict())
+        return CharacterMemory(**db_memory.model_dump())
     
     def get_recent_memories(
         self, 
@@ -64,7 +117,7 @@ class MemoryService:
             limit=limit
         )
         
-        memories = [CharacterMemory(**m.dict()) for m in db_memories]
+        memories = [CharacterMemory(**m.model_dump()) for m in db_memories]
         
         if memory_type:
             memories = [m for m in memories if m.memory_type == memory_type]
@@ -79,7 +132,11 @@ class MemoryService:
         limit: int = 5
     ) -> List[CharacterMemory]:
         """Get memories relevant to a given context using weighted lexical retrieval."""
-        candidates = self.get_recent_memories(character_id, session_id, limit=max(limit * 4, 20))
+        candidates = self.get_recent_memories(
+            character_id,
+            session_id,
+            limit=self.prompt_policy.candidate_limit(limit),
+        )
         if not candidates:
             return []
 
@@ -103,18 +160,44 @@ class MemoryService:
         session_id: str
     ) -> List[CharacterMemory]:
         """Get all memories involving a specific character."""
-        # This is inefficient without a specific DB intent, but functional for now
-        memories = self.get_recent_memories(character_id, session_id, limit=50)
+        if hasattr(self.db, "get_character_memories_about"):
+            db_memories = self.db.get_character_memories_about(
+                character_id=character_id,
+                target_character_id=target_character_id,
+                session_id=session_id,
+                limit=self.runtime_policy.memories_about_fallback_limit,
+            )
+            return [CharacterMemory(**memory.model_dump()) for memory in db_memories]
+
+        memories = self.get_recent_memories(
+            character_id,
+            session_id,
+            limit=self.runtime_policy.memories_about_fallback_limit,
+        )
         return [
-            m for m in memories 
+            m for m in memories
             if target_character_id in m.related_character_ids
         ]
-    
-    def apply_memory_decay(self, character_id: str, session_id: str) -> None:
-        """Apply decay to all memories of a character."""
-        # For now, this is a placeholder as bulk updates need DB support
-        # In a real system, we'd run a background job or SQL update
-        pass
+
+    def apply_memory_decay(self, character_id: str, session_id: str) -> int:
+        """Apply one deterministic decay step to all known memories for a character."""
+        memories = self.get_recent_memories(
+            character_id,
+            session_id,
+            limit=self.runtime_policy.memory_decay_scan_limit,
+        )
+        updated = 0
+        for memory in memories:
+            before = memory.current_strength
+            memory.apply_decay()
+            if memory.current_strength == before:
+                continue
+            if hasattr(self.db, "update_memory_strength") and self.db.update_memory_strength(
+                memory.id,
+                memory.current_strength,
+            ):
+                updated += 1
+        return updated
     
     # === Relationship Management ===
     
@@ -133,7 +216,7 @@ class MemoryService:
         )
         
         if rel_db:
-            return CharacterRelationship(**rel_db.dict())
+            return CharacterRelationship(**rel_db.model_dump())
         
         return CharacterRelationship(
             source_character_id=source_character_id,
@@ -147,7 +230,7 @@ class MemoryService:
         target_character_id: str,
         session_id: str,
         positive: bool,
-        intensity: float = 0.1,
+        intensity: Optional[float] = None,
         experience: Optional[str] = None
     ) -> CharacterRelationship:
         """Update relationship after an interaction."""
@@ -158,7 +241,12 @@ class MemoryService:
             session_id
         )
             
-        rel.update_from_interaction(positive, intensity)
+        resolved_intensity = (
+            intensity
+            if intensity is not None
+            else self.runtime_policy.default_relationship_intensity
+        )
+        rel.update_from_interaction(positive, resolved_intensity)
         
         if experience:
             rel.shared_experiences.append(experience)
@@ -190,7 +278,7 @@ class MemoryService:
         result = {}
         for r in db_rels:
             # Key is target_character_id
-            result[r.target_character_id] = CharacterRelationship(**r.dict())
+            result[r.target_character_id] = CharacterRelationship(**r.model_dump())
             
         return result
     
@@ -207,7 +295,7 @@ class MemoryService:
         else:
             memories = self.get_recent_memories(character_id, session_id, limit)
         if not memories:
-            return "No significant memories."
+            return self.prompt_policy.no_memories_text
 
         lines = []
         for m in memories:
@@ -231,7 +319,11 @@ class MemoryService:
     ) -> str:
         """Build a compact RAG-style memory context mixing relevant and recent recall."""
         relevant = self.get_relevant_memories(character_id, session_id, current_input, limit=limit)
-        recent = self.get_recent_memories(character_id, session_id, limit=max(2, limit // 2))
+        recent = self.get_recent_memories(
+            character_id,
+            session_id,
+            limit=self.prompt_policy.recent_limit(limit),
+        )
 
         ordered: List[CharacterMemory] = []
         seen = set()
@@ -244,10 +336,10 @@ class MemoryService:
                 break
 
         if not ordered:
-            return "No significant memories."
+            return self.prompt_policy.no_memories_text
 
         summary_lines = [
-            "Relevant recalled memories:",
+            self.prompt_policy.memory_context_header,
             self.format_memories_for_prompt(
                 character_id,
                 session_id,
@@ -256,10 +348,14 @@ class MemoryService:
             ),
         ]
 
-        emotional_memories = [m for m in ordered if m.emotional_intensity >= 0.7]
+        emotional_memories = [
+            memory
+            for memory in ordered
+            if memory.emotional_intensity >= self.prompt_policy.emotional_anchor_threshold
+        ]
         if emotional_memories:
             summary_lines.append(
-                "Emotional anchors: "
+                f"{self.prompt_policy.emotional_anchors_header} "
                 + " ; ".join(memory.content for memory in emotional_memories[:2])
             )
 
@@ -273,7 +369,7 @@ class MemoryService:
         """Format relationships as text for LLM prompt."""
         relationships = self.get_all_relationships(character_id, session_id)
         if not relationships:
-            return "No established relationships."
+            return self.prompt_policy.no_relationships_text
         
         lines = []
         for target_id, rel in relationships.items():
@@ -285,8 +381,22 @@ class MemoryService:
         return "\n".join(lines)
 
     def _tokenize(self, text: str) -> List[str]:
-        tokens = re.findall(r"\w+", text.lower())
-        return [token for token in tokens if len(token) >= 2]
+        lowered = text.lower()
+        latin_tokens = re.findall(r"[a-z0-9_]+", lowered)
+        cjk_spans = re.findall(r"[\u4e00-\u9fff]+", lowered)
+        cjk_chars = [char for span in cjk_spans for char in span]
+        cjk_bigrams = [
+            span[index : index + 2]
+            for span in cjk_spans
+            for index in range(max(0, len(span) - 1))
+        ]
+        tokens = [
+            token for token in latin_tokens if len(token) >= 2
+        ]
+        tokens.extend(span for span in cjk_spans if len(span) >= 2)
+        tokens.extend(cjk_bigrams)
+        tokens.extend(cjk_chars)
+        return tokens
 
     def _score_memory_relevance(
         self,
@@ -295,9 +405,9 @@ class MemoryService:
     ) -> float:
         if not context_tokens:
             return (
-                memory.importance * 0.4
-                + memory.current_strength * 0.4
-                + memory.emotional_intensity * 0.2
+                memory.importance * self.prompt_policy.no_context_importance_weight
+                + memory.current_strength * self.prompt_policy.no_context_strength_weight
+                + memory.emotional_intensity * self.prompt_policy.no_context_emotional_weight
             )
 
         token_set = set(context_tokens)
@@ -308,10 +418,14 @@ class MemoryService:
         tag_overlap = len(token_set & tag_tokens)
         related_overlap = len(token_set & related_tokens)
 
-        lexical_score = float(overlap * 3 + tag_overlap * 2 + related_overlap * 2)
+        lexical_score = float(
+            overlap * self.prompt_policy.content_overlap_weight
+            + tag_overlap * self.prompt_policy.tag_overlap_weight
+            + related_overlap * self.prompt_policy.related_character_overlap_weight
+        )
         weighted_memory_score = (
-            memory.importance * 1.5
-            + memory.current_strength * 1.2
-            + memory.emotional_intensity
+            memory.importance * self.prompt_policy.importance_weight
+            + memory.current_strength * self.prompt_policy.strength_weight
+            + memory.emotional_intensity * self.prompt_policy.emotional_intensity_weight
         )
         return lexical_score + weighted_memory_score

@@ -7,7 +7,13 @@ V2_ROOT = Path(__file__).resolve().parents[1]
 if str(V2_ROOT) not in sys.path:
     sys.path.insert(0, str(V2_ROOT))
 
-from app.core.session_utils import error_payload, extract_session_id, require_existing_session
+from app.core.request_context import RequestContextPolicy
+from app.core.session_utils import (
+    SessionPayloadPolicy,
+    error_payload,
+    extract_session_id,
+    require_existing_session,
+)
 
 
 class StubDB:
@@ -24,6 +30,20 @@ class SessionUtilsTests(unittest.TestCase):
     def test_extract_session_id_supports_both_field_names(self):
         self.assertEqual(extract_session_id({"sessionId": "s1"}), "s1")
         self.assertEqual(extract_session_id({"session_id": "s2"}), "s2")
+
+    def test_request_policy_controls_session_id_resolution(self):
+        policy = RequestContextPolicy(session_id_keys=("sid",))
+
+        self.assertEqual(extract_session_id({"sid": "custom"}, request_policy=policy), "custom")
+
+        result = require_existing_session(
+            StubDB({"custom"}),
+            {"sid": "custom"},
+            request_policy=policy,
+        )
+
+        self.assertTrue(result.exists)
+        self.assertEqual(result.session_id, "custom")
 
     def test_require_existing_session_reports_missing_session_id(self):
         result = require_existing_session(StubDB(), {}, missing_message="need session")
@@ -58,6 +78,15 @@ class SessionUtilsTests(unittest.TestCase):
 
         self.assertEqual(payload["message"], "Character not found")
         self.assertEqual(payload["characterId"], "ghost")
+
+    def test_error_payload_policy_controls_message_key(self):
+        payload = error_payload(
+            "boom",
+            payload_policy=SessionPayloadPolicy(error_message_key="detail"),
+            code="failed",
+        )
+
+        self.assertEqual(payload, {"detail": "boom", "code": "failed"})
 
 
 if __name__ == "__main__":

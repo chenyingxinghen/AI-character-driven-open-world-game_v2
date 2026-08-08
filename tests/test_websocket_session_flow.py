@@ -404,6 +404,43 @@ class WebSocketSessionFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("[轻量指引]", content)
             self.assertIn("First Contact", content)
 
+    async def test_player_input_reports_turn_pipeline_lifecycle(self):
+        uri = f"ws://127.0.0.1:{self.port}/ws"
+        async with websockets.connect(uri) as websocket:
+            _ = json.loads(await websocket.recv())
+            created, _, _, _ = await self._create_session(websocket, "guided", "Turn Pipeline Session")
+            session_id = created["payload"]["sessionId"]
+
+            await websocket.send(json.dumps({
+                "type": "player_input",
+                "payload": {
+                    "sessionId": session_id,
+                    "playerId": "tester",
+                    "input": "观察周围",
+                },
+            }))
+
+            turn_processing = await self._receive_until(websocket, "pipeline_update")
+            self.assertEqual(turn_processing["payload"]["stage"], "turn")
+            self.assertEqual(turn_processing["payload"]["status"], "processing")
+
+            response = await self._receive_until(websocket, "character_response")
+            self.assertIn("仔细观察了广场", response["payload"]["content"])
+
+            turn_completed = None
+            for _ in range(10):
+                raw_payload = await asyncio.wait_for(websocket.recv(), timeout=5)
+                payload = json.loads(raw_payload)
+                if (
+                    payload["type"] == "pipeline_update"
+                    and payload["payload"].get("stage") == "turn"
+                    and payload["payload"].get("status") == "completed"
+                ):
+                    turn_completed = payload
+                    break
+
+            self.assertIsNotNone(turn_completed)
+
     async def test_script_mode_completes_story_beat_on_dialogue_turn(self):
         uri = f"ws://127.0.0.1:{self.port}/ws"
         async with websockets.connect(uri) as websocket:
@@ -455,6 +492,103 @@ class WebSocketSessionFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(error["payload"]["message"], "Session not found")
             self.assertEqual(error["payload"]["sessionId"], "missing-session")
 
+            turn_update = None
+            try:
+                for _ in range(3):
+                    raw_payload = await asyncio.wait_for(websocket.recv(), timeout=0.2)
+                    payload = json.loads(raw_payload)
+                    if (
+                        payload["type"] == "pipeline_update"
+                        and payload["payload"].get("stage") == "turn"
+                    ):
+                        turn_update = payload
+                        break
+            except asyncio.TimeoutError:
+                pass
+
+            self.assertIsNone(turn_update)
+
+    async def test_create_session_failure_keeps_websocket_usable(self):
+        uri = f"ws://127.0.0.1:{self.port}/ws"
+        async with websockets.connect(uri) as websocket:
+            _ = json.loads(await websocket.recv())
+
+            with patch("app.main.handle_create_session", new=AsyncMock(side_effect=RuntimeError("creation boom"))):
+                await websocket.send(json.dumps({
+                    "type": "create_session",
+                    "payload": {
+                        "userId": "tester",
+                        "sessionName": "Broken Creation",
+                        "gameMode": "guided",
+                        "setting": "fantasy",
+                    },
+                }))
+
+                creation_error = None
+                error = None
+                for _ in range(10):
+                    raw_payload = await asyncio.wait_for(websocket.recv(), timeout=5)
+                    payload = json.loads(raw_payload)
+                    if (
+                        payload["type"] == "pipeline_update"
+                        and payload["payload"].get("stage") == "narrative"
+                        and payload["payload"].get("status") == "error"
+                    ):
+                        creation_error = payload
+                    if payload["type"] == "error":
+                        error = payload
+                    if creation_error and error:
+                        break
+
+                self.assertIsNotNone(creation_error)
+                self.assertEqual(error["payload"]["message"], "Session creation failed")
+                self.assertIn("creation boom", error["payload"]["detail"])
+
+                await websocket.send(json.dumps({"type": "ping", "payload": {}}))
+                pong = await self._receive_until(websocket, "pong")
+                self.assertEqual(pong["type"], "pong")
+
+    async def test_player_turn_failure_keeps_websocket_usable(self):
+        uri = f"ws://127.0.0.1:{self.port}/ws"
+        async with websockets.connect(uri) as websocket:
+            _ = json.loads(await websocket.recv())
+            created, _, _, _ = await self._create_session(websocket, "guided", "Recoverable Turn Error")
+            session_id = created["payload"]["sessionId"]
+
+            with patch("app.main.handle_player_input_turn", new=AsyncMock(side_effect=RuntimeError("boom"))):
+                await websocket.send(json.dumps({
+                    "type": "player_input",
+                    "payload": {
+                        "sessionId": session_id,
+                        "playerId": "tester",
+                        "input": "观察周围",
+                    },
+                }))
+
+                turn_error = None
+                error = None
+                for _ in range(10):
+                    raw_payload = await asyncio.wait_for(websocket.recv(), timeout=5)
+                    payload = json.loads(raw_payload)
+                    if (
+                        payload["type"] == "pipeline_update"
+                        and payload["payload"].get("stage") == "turn"
+                        and payload["payload"].get("status") == "error"
+                    ):
+                        turn_error = payload
+                    if payload["type"] == "error":
+                        error = payload
+                    if turn_error and error:
+                        break
+
+                self.assertIsNotNone(turn_error)
+                self.assertEqual(error["payload"]["message"], "Player turn failed")
+                self.assertEqual(error["payload"]["sessionId"], session_id)
+
+                await websocket.send(json.dumps({"type": "ping", "payload": {}}))
+                pong = await self._receive_until(websocket, "pong")
+                self.assertEqual(pong["type"], "pong")
+
     async def test_request_game_state_returns_error_for_missing_session(self):
         uri = f"ws://127.0.0.1:{self.port}/ws"
         async with websockets.connect(uri) as websocket:
@@ -468,7 +602,7 @@ class WebSocketSessionFlowTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertEqual(error["payload"]["message"], "Session not found")
 
-    async def test_request_character_data_returns_error_for_missing_character(self):
+    async def test_request_character_data_requires_existing_session(self):
         uri = f"ws://127.0.0.1:{self.port}/ws"
         async with websockets.connect(uri) as websocket:
             _ = json.loads(await websocket.recv())
@@ -476,6 +610,21 @@ class WebSocketSessionFlowTests(unittest.IsolatedAsyncioTestCase):
             await websocket.send(json.dumps({
                 "type": "request_character_data",
                 "payload": {"characterId": "ghost"},
+            }))
+            error = await self._receive_until(websocket, "error")
+
+            self.assertEqual(error["payload"]["message"], "Session ID is required for character data")
+
+    async def test_request_character_data_returns_error_for_missing_character(self):
+        uri = f"ws://127.0.0.1:{self.port}/ws"
+        async with websockets.connect(uri) as websocket:
+            _ = json.loads(await websocket.recv())
+            created, _, _, _ = await self._create_session(websocket, "guided", "Character Data Error")
+            session_id = created["payload"]["sessionId"]
+
+            await websocket.send(json.dumps({
+                "type": "request_character_data",
+                "payload": {"sessionId": session_id, "characterId": "ghost"},
             }))
             error = await self._receive_until(websocket, "error")
 

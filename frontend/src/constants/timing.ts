@@ -1,0 +1,4 @@
+export const HEARTBEAT_INTERVAL_MS = 25_000;
+export const RECONNECT_BASE_DELAY_MS = 1_000;
+export const MAX_RECONNECT_DELAY_MS = 30_000;
+export const MAX_RECONNECT_ATTEMPTS = 10;

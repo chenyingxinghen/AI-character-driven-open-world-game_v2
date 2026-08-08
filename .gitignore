@@ -3,8 +3,11 @@
 /.venv
 /data
 /logs
+backend-dev.*
+frontend/frontend-dev.*
 /.pytest_cache
 /pytest-cache-files-*
+/.tmp/
 */__pycache__/*
 */*/__pycache__/*
 

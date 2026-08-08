@@ -14,15 +14,19 @@ export function ReplayLedger() {
         replayTurns,
         replayLoading,
         replayLoadedAt,
+        isConnected,
         setReplayLoading,
     } = useGameStore()
     const [view, setView] = useState<ReplayView>("turns")
 
     const refreshReplay = () => {
-        if (!sessionId) return
+        if (!sessionId || !isConnected) return
         setReplayLoading(true)
-        gameSocket.send("request_replay_turns", { sessionId, limit: 80 })
-        gameSocket.send("request_replay_timeline", { sessionId, limit: 120 })
+        const turnsSent = gameSocket.send("request_replay_turns", { sessionId, limit: 80 })
+        const timelineSent = gameSocket.send("request_replay_timeline", { sessionId, limit: 120 })
+        if (!turnsSent && !timelineSent) {
+            setReplayLoading(false)
+        }
     }
 
     const hasReplay = replayTurns.length > 0 || replayTimeline.length > 0
@@ -36,7 +40,7 @@ export function ReplayLedger() {
                 </h3>
                 <button
                     onClick={refreshReplay}
-                    disabled={!sessionId || replayLoading}
+                    disabled={!sessionId || !isConnected || replayLoading}
                     className="h-8 w-8 rounded-lg bg-black/30 border border-white/10 hover:bg-white/10 disabled:opacity-30 transition-all flex items-center justify-center"
                     title="刷新回放"
                 >

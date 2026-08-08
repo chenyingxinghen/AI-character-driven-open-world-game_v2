@@ -1,4 +1,4 @@
-from typing import List, Optional, Dict, Any
+from typing import Callable, List, Optional, Dict, Any
 from pydantic import BaseModel, Field
 from datetime import datetime
 from enum import Enum
@@ -176,11 +176,12 @@ class WorldEvent(BaseModel):
         self,
         location_id: str,
         time_of_day: TimeOfDay,
-        weather: Weather
+        weather: Weather,
+        *,
+        random_value: Optional[float] = None,
+        random_func: Optional[Callable[[], float]] = None,
     ) -> bool:
         """Check if event should trigger based on conditions."""
-        import random
-        
         if self.is_triggered and not self.is_repeatable:
             return False
         
@@ -193,5 +194,11 @@ class WorldEvent(BaseModel):
         if self.trigger_weather and self.trigger_weather != weather:
             return False
         
-        return random.random() < self.trigger_probability
+        if random_value is None:
+            if random_func is None:
+                import random
+                random_value = random.random()
+            else:
+                random_value = random_func()
 
+        return random_value < self.trigger_probability

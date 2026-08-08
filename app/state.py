@@ -1,3 +1,5 @@
+from app.core.runtime_config import RuntimeConfig
+from app.services.llm import LLMService
 from app.services.world import WorldService
 from app.services.character import CharacterService
 from app.services.initial_scene import EnhancedInitialSceneService
@@ -7,6 +9,7 @@ from app.services.intent import IntentService
 from app.services.game_mode import GameModeService
 from app.services.event_log import EventLogService
 from app.services.game_action import GameActionService
+from app.services.simulation import SimulationPipeline
 from app.services.turn_pipeline import TurnPipeline
 
 class GlobalState:
@@ -19,6 +22,7 @@ class GlobalState:
     _game_mode_service: GameModeService = None
     _event_log_service: EventLogService = None
     _game_action_service: GameActionService = None
+    _simulation_pipeline: SimulationPipeline = None
     _turn_pipeline: TurnPipeline = None
 
     @classmethod
@@ -64,7 +68,13 @@ class GlobalState:
     @classmethod
     def get_intent_service(cls) -> IntentService:
         if cls._intent_service is None:
-            cls._intent_service = IntentService()
+            cls._intent_service = IntentService(
+                llm_refiner=(
+                    LLMService.generate_text
+                    if RuntimeConfig.is_intent_llm_fallback_enabled()
+                    else None
+                ),
+            )
         return cls._intent_service
 
     @classmethod
@@ -86,9 +96,17 @@ class GlobalState:
         return cls._game_action_service
 
     @classmethod
+    def get_simulation_pipeline(cls) -> SimulationPipeline:
+        if cls._simulation_pipeline is None:
+            cls._simulation_pipeline = SimulationPipeline()
+        return cls._simulation_pipeline
+
+    @classmethod
     def get_turn_pipeline(cls) -> TurnPipeline:
         if cls._turn_pipeline is None:
-            cls._turn_pipeline = TurnPipeline()
+            cls._turn_pipeline = TurnPipeline(
+                simulation_pipeline=cls.get_simulation_pipeline(),
+            )
         return cls._turn_pipeline
 
 # Convenience accessors
@@ -119,6 +137,9 @@ def get_event_log_service() -> EventLogService:
 
 def get_game_action_service() -> GameActionService:
     return GlobalState.get_game_action_service()
+
+def get_simulation_pipeline() -> SimulationPipeline:
+    return GlobalState.get_simulation_pipeline()
 
 def get_turn_pipeline() -> TurnPipeline:
     return GlobalState.get_turn_pipeline()

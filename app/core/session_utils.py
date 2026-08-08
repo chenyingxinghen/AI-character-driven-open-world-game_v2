@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
-from app.core.request_context import resolve_request_context
+from app.core.request_context import RequestContextPolicy, resolve_request_context
 
 
 @dataclass(frozen=True)
@@ -11,8 +11,16 @@ class SessionResolution:
     error_message: Optional[str] = None
 
 
-def extract_session_id(payload: Optional[Mapping[str, Any]] = None) -> Optional[str]:
-    return resolve_request_context(payload).session_id
+@dataclass(frozen=True)
+class SessionPayloadPolicy:
+    error_message_key: str = "message"
+
+
+def extract_session_id(
+    payload: Optional[Mapping[str, Any]] = None,
+    request_policy: Optional[RequestContextPolicy] = None,
+) -> Optional[str]:
+    return resolve_request_context(payload, policy=request_policy).session_id
 
 
 def require_existing_session(
@@ -21,8 +29,9 @@ def require_existing_session(
     *,
     missing_message: str = "Session ID is required",
     not_found_message: str = "Session not found",
+    request_policy: Optional[RequestContextPolicy] = None,
 ) -> SessionResolution:
-    session_id = extract_session_id(payload)
+    session_id = extract_session_id(payload, request_policy=request_policy)
     if not session_id:
         return SessionResolution(
             session_id=None,
@@ -41,7 +50,12 @@ def require_existing_session(
     return SessionResolution(session_id=session_id, exists=True)
 
 
-def error_payload(message: str, **extra: Any) -> dict[str, Any]:
-    payload = {"message": message}
+def error_payload(
+    message: str,
+    payload_policy: Optional[SessionPayloadPolicy] = None,
+    **extra: Any,
+) -> dict[str, Any]:
+    resolved_policy = payload_policy or SessionPayloadPolicy()
+    payload = {resolved_policy.error_message_key: message}
     payload.update(extra)
     return payload

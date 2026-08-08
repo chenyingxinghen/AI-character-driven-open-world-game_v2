@@ -67,6 +67,12 @@ export function StoryOutline() {
     return colors[beatType as keyof typeof colors] || colors.minor
   }
 
+  const tabClassNames = {
+    overview: "text-purple-300 bg-purple-900/30 border-b-2 border-purple-500",
+    acts: "text-blue-300 bg-blue-900/30 border-b-2 border-blue-500",
+    beats: "text-green-300 bg-green-900/30 border-b-2 border-green-500",
+  }
+
   // 渲染概览标签页
   const renderOverview = () => (
     <div className="space-y-3">
@@ -264,9 +270,9 @@ export function StoryOutline() {
             key={tab}
             onClick={() => setActiveTab(tab)}
             className={cn(
-              "flex-1 py-2 text-[10px] font-bold uppercase tracking-wider transition-all",
+              "flex-1 py-2 text-[10px] font-bold uppercase tracking-wider transition-all border-b-2 border-transparent",
               activeTab === tab
-                ? `text-${tab === 'overview' ? 'purple' : tab === 'acts' ? 'blue' : 'green'}-300 bg-${tab === 'overview' ? 'purple' : tab === 'acts' ? 'blue' : 'green'}-900/30 border-b-2 border-${tab === 'overview' ? 'purple' : tab === 'acts' ? 'blue' : 'green'}-500`
+                ? tabClassNames[tab]
                 : "text-white/40 hover:text-white/60"
             )}
           >

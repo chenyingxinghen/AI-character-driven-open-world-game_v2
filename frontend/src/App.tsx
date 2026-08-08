@@ -45,7 +45,7 @@ function App() {
 
 
   return (
-    <div className="h-screen flex flex-col bg-slate-950 text-slate-100">
+    <div className="h-screen min-h-0 flex flex-col bg-slate-950 text-slate-100">
       <GameLayout
         sidebar={
           <div className="space-y-6">
@@ -170,7 +170,7 @@ function App() {
   )
 }
 
-function cn(...classes: any[]) {
+function cn(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(' ')
 }
 

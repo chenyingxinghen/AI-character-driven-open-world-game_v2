@@ -2,6 +2,13 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { type WorldState, type LogMessage, type CharacterState, type Character, type PipelineStep, type SessionRecap, type SessionSummary, type StoryOutline, type GameEventEnvelope, type ReplayTurn } from '../types/game';
 
+interface UserSession {
+    id: string;
+    session_name?: string;
+    game_mode?: string;
+    last_activity?: string | null;
+}
+
 interface GameStore {
     // Connection
     isConnected: boolean;
@@ -10,13 +17,16 @@ interface GameStore {
     // User & Session Management
     user: { id: string; username: string } | null;
     setUser: (user: { id: string; username: string } | null) => void;
-    userSessions: any[];
-    setUserSessions: (sessions: any[]) => void;
+    userSessions: UserSession[];
+    setUserSessions: (sessions: UserSession[]) => void;
     deleteUserSession: (sessionId: string) => void;
 
     // Session
     sessionId: string | null;
-    setSessionId: (id: string) => void;
+    sessionRequestInFlight: boolean;
+    setSessionId: (id: string | null) => void;
+    setSessionRequestInFlight: (inFlight: boolean) => void;
+    clearActiveSession: () => void;
 
 
     // Game State
@@ -25,7 +35,10 @@ interface GameStore {
 
     // Pipeline
     pipelineSteps: PipelineStep[];
+    turnInFlight: boolean;
     setPipelineSteps: (steps: PipelineStep[]) => void;
+    setTurnInFlight: (inFlight: boolean) => void;
+    resetPipelineSteps: () => void;
     updatePipelineStep: (id: string, status: PipelineStep['status'], message?: string) => void;
 
     // Characters
@@ -68,11 +81,20 @@ interface GameStore {
 }
 
 const DEFAULT_STEPS: PipelineStep[] = [
+    { id: 'turn', label: 'Turn Queue', status: 'idle' },
     { id: 'intent', label: 'Intent Classification', status: 'idle' },
     { id: 'director', label: 'Director Evaluation', status: 'idle' },
     { id: 'domain', label: 'Domain Execution', status: 'idle' },
     { id: 'narrative', label: 'Narrative Rendering', status: 'idle' },
 ];
+
+const PIPELINE_LABELS: Record<string, string> = {
+    turn: 'Turn Queue',
+    intent: 'Intent Classification',
+    director: 'Director Evaluation',
+    domain: 'Domain Execution',
+    narrative: 'Narrative Rendering',
+};
 
 export const useGameStore = create<GameStore>()(
     persist(
@@ -85,23 +107,64 @@ export const useGameStore = create<GameStore>()(
             userSessions: [],
             setUserSessions: (sessions) => set({ userSessions: sessions }),
             deleteUserSession: (sessionId) => set((state) => ({
-                userSessions: state.userSessions.filter((session: any) => session.id !== sessionId)
+                userSessions: state.userSessions.filter((session) => session.id !== sessionId)
             })),
 
             sessionId: null,
+            sessionRequestInFlight: false,
             setSessionId: (id) => set({ sessionId: id }),
+            setSessionRequestInFlight: (inFlight) => set({ sessionRequestInFlight: inFlight }),
+            clearActiveSession: () => set({
+                sessionId: null,
+                sessionRequestInFlight: false,
+                worldState: null,
+                targetCharacter: null,
+                activeCharacters: [],
+                messages: [],
+                sessionRecaps: [],
+                sessionSummary: null,
+                storyOutline: null,
+                replayTimeline: [],
+                replayTurns: [],
+                replayLoading: false,
+                replayLoadedAt: null,
+                turnInFlight: false,
+                pipelineSteps: DEFAULT_STEPS.map((step) => ({ ...step, message: undefined })),
+            }),
 
 
             worldState: null,
             setWorldState: (state) => set({ worldState: state }),
 
             pipelineSteps: DEFAULT_STEPS,
+            turnInFlight: false,
             setPipelineSteps: (steps) => set({ pipelineSteps: steps }),
-            updatePipelineStep: (id, status, message) => set((state) => ({
-                pipelineSteps: state.pipelineSteps.map(step =>
-                    step.id === id ? { ...step, status, message } : step
-                )
-            })),
+            setTurnInFlight: (inFlight) => set({ turnInFlight: inFlight }),
+            resetPipelineSteps: () => set({
+                pipelineSteps: DEFAULT_STEPS.map((step) => ({ ...step, message: undefined }))
+            }),
+            updatePipelineStep: (id, status, message) => set((state) => {
+                const hasStep = state.pipelineSteps.some((step) => step.id === id);
+                if (!hasStep) {
+                    return {
+                        pipelineSteps: [
+                            ...state.pipelineSteps,
+                            {
+                                id,
+                                label: PIPELINE_LABELS[id] || id.replace(/_/g, ' '),
+                                status,
+                                message,
+                            },
+                        ],
+                    };
+                }
+
+                return {
+                    pipelineSteps: state.pipelineSteps.map(step =>
+                        step.id === id ? { ...step, status, message } : step
+                    )
+                };
+            }),
 
             targetCharacter: null,
             activeCharacters: [],

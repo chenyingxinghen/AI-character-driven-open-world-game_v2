@@ -3,12 +3,21 @@ import { useGameStore } from "../store/gameStore"
 import { gameSocket } from "../services/websocket"
 import { cn } from "../lib/utils"
 import { Send, User, Bot, Sparkles, BookOpen } from "lucide-react"
+import type { FollowupAction } from "../types/game"
+import { DEFAULT_FOLLOWUP_ACTIONS, getFollowupIcon, getFollowupStyle, getFollowupText } from "../constants/followupActions"
 
 export function ChatInterface() {
-    const { messages, sessionId, isConnected, sessionRecaps } = useGameStore()
+    const { messages, sessionId, isConnected, sessionRecaps, pipelineSteps, turnInFlight, setTurnInFlight, resetPipelineSteps, updatePipelineStep } = useGameStore()
     const [input, setInput] = useState("")
     const [showRecapPreview, setShowRecapPreview] = useState(false)
     const scrollRef = useRef<HTMLDivElement>(null)
+    const isProcessingTurn = pipelineSteps.some((step) => step.status === "processing")
+    const canSendInput = Boolean(sessionId) && isConnected && !turnInFlight && !isProcessingTurn
+    const latestFollowups = [...messages]
+        .reverse()
+        .find((msg) => msg.role !== "player" && msg.metadata?.followupActions?.length)
+        ?.metadata?.followupActions as FollowupAction[] | undefined
+    const actionChips = (latestFollowups?.length ? latestFollowups : DEFAULT_FOLLOWUP_ACTIONS).slice(0, 4)
 
     useEffect(() => {
         if (scrollRef.current) {
@@ -16,23 +25,42 @@ export function ChatInterface() {
         }
     }, [messages])
 
-    const handleSend = () => {
-        if (!input.trim() || !isConnected) return
+    const sendPlayerInput = (text: string) => {
+        const trimmed = text.trim()
+        const currentState = useGameStore.getState()
+        const activeSessionId = currentState.sessionId
+        const hasProcessingTurn = currentState.pipelineSteps.some((step) => step.status === "processing")
+        if (
+            !trimmed ||
+            !activeSessionId ||
+            !currentState.isConnected ||
+            currentState.turnInFlight ||
+            hasProcessingTurn
+        ) return
+
+        setTurnInFlight(true)
+
+        resetPipelineSteps()
+        updatePipelineStep('intent', 'processing', 'Sending player action')
 
         // Optimistic UI update
         useGameStore.getState().addMessage({
             id: crypto.randomUUID(),
             role: 'player',
-            content: input,
-            timestamp: Date.now()
+            content: trimmed,
+            timestamp: currentTimestamp()
         })
 
         gameSocket.send('player_input', {
-            sessionId: sessionId,
-            input: input
+            sessionId: activeSessionId,
+            input: trimmed
         })
 
         setInput("")
+    }
+
+    const handleSend = () => {
+        sendPlayerInput(input)
     }
 
     const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -122,27 +150,25 @@ export function ChatInterface() {
 
             {/* Action Chips */}
             <div className="px-4 py-2 flex gap-2 overflow-x-auto no-scrollbar">
-                {[
-                    { label: "询问周围环境", type: "interaction" },
-                    { label: "尝试沟通", type: "dialogue" },
-                    { label: "观察细节", type: "interaction" },
-                    { label: "准备离开", type: "movement" }
-                ].map((action, i) => (
-                    <button
-                        key={i}
-                        onClick={() => {
-                            setInput(action.label);
-                        }}
-                        className={cn(
-                            "whitespace-nowrap px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider border transition-all",
-                            action.type === 'dialogue' ? "border-purple-500/30 text-purple-300 hover:bg-purple-500/10" :
-                                action.type === 'movement' ? "border-blue-500/30 text-blue-300 hover:bg-blue-500/10" :
-                                    "border-amber-500/30 text-amber-300 hover:bg-amber-500/10"
-                        )}
-                    >
-                        {action.label}
-                    </button>
-                ))}
+                {actionChips.map((action, i) => {
+                    const label = getFollowupText(action)
+                    const Icon = getFollowupIcon(action)
+                    return (
+                        <button
+                            key={i}
+                            onClick={() => sendPlayerInput(label)}
+                            disabled={!canSendInput}
+                            className={cn(
+                                "h-8 whitespace-nowrap px-3 rounded-full text-[10px] font-bold uppercase tracking-wider border transition-all inline-flex items-center gap-1.5 shrink-0 disabled:cursor-not-allowed disabled:opacity-40",
+                                getFollowupStyle(action)
+                            )}
+                            title={label}
+                        >
+                            <Icon size={12} />
+                            {label}
+                        </button>
+                    )
+                })}
             </div>
 
             {/* Input Area */}
@@ -153,13 +179,14 @@ export function ChatInterface() {
                         value={input}
                         onChange={(e) => setInput(e.target.value)}
                         onKeyDown={handleKeyDown}
-                        placeholder={isConnected ? "说出你的想法..." : "连接中..."}
-                        disabled={!isConnected}
+                        placeholder={!isConnected ? "连接中..." : sessionId ? "说出你的想法..." : "先创建或加载一个会话"}
+                        aria-label={sessionId ? "输入玩家行动" : "请先创建或加载会话"}
+                        disabled={!canSendInput}
                         className="w-full bg-white/5 border border-white/10 rounded-xl pl-4 pr-12 py-3 text-sm focus:outline-none focus:ring-1 focus:ring-purple-500/50 focus:border-purple-500/50 transition-all placeholder:text-white/20"
                     />
                     <button
                         onClick={handleSend}
-                        disabled={!input.trim() || !isConnected}
+                        disabled={!input.trim() || !canSendInput}
                         className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-purple-400 hover:text-purple-300 disabled:opacity-30 transition-colors"
                     >
                         <Send size={18} />
@@ -169,4 +196,8 @@ export function ChatInterface() {
 
         </div>
     )
+}
+
+function currentTimestamp() {
+    return Date.now()
 }

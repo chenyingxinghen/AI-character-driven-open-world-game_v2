@@ -11,7 +11,7 @@ def get_event_generation_prompt(event_type, location, context, target_outcome=No
 
 创作一个生动有趣、沉浸感强且符合世界观设定的事件。
 
-请以JSON格式返回：
+只返回一个JSON对象，不要使用Markdown代码块或额外说明：
 {{
     "title": "事件的标题名称",
     "description": "对事件发生情况的生动描述",
