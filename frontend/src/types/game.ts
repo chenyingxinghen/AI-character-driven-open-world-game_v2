@@ -40,6 +40,14 @@ export interface GameTime {
     formatted?: string;
 }
 
+export interface ScenePresence {
+    id: string;
+    name: string;
+    description?: string;
+    dominant_emotion?: string | null;
+    last_action?: string | null;
+}
+
 export interface WorldState {
     current_location_id: string;
     game_time: GameTime;
@@ -51,6 +59,7 @@ export interface WorldState {
     location_description?: string;
     region?: string;
     connections?: string[];
+    characters?: ScenePresence[];
 }
 
 export interface PipelineStep {

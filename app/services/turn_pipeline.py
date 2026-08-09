@@ -28,6 +28,11 @@ class TurnPipelineResult:
 @dataclass(frozen=True)
 class TurnPipelinePolicy:
     simulation_trigger: str = "player_turn"
+    track_player_conversation: bool = True
+    dialogue_intent_types: tuple = ("dialogue",)
+    update_session_metadata_effect_type: str = "update_session_metadata"
+    session_metadata_updates_key: str = "updates"
+    engaged_character_metadata_key: str = "engaged_character_id"
     suppress_simulation_errors: bool = True
     suppress_world_turn_errors: bool = True
     record_player_action_effect_type: str = "record_player_action"
@@ -55,6 +60,32 @@ class TurnPipelinePolicy:
     world_change_payload_kind_key: str = "kind"
     world_change_payload_kind: str = "director_world_event"
     world_change_payload_intervention_key: str = "intervention"
+
+    def engaged_character_for_turn(self, context: AgentContext) -> Optional[str]:
+        """Who this turn is talking to, resolved before any simulation runs.
+
+        Needed because the marker persisted by the previous turn does not exist yet
+        on the first turn of a conversation.
+        """
+        if not self.track_player_conversation:
+            return None
+        intent = getattr(context, "intent", None)
+        if not intent:
+            return None
+        if getattr(intent, "intent_type", None) not in self.dialogue_intent_types:
+            return None
+        return getattr(intent, "target_character", None) or None
+
+    def build_engagement_effect(self, context: AgentContext) -> Optional[Dict[str, Any]]:
+        """Persist (or clear) the conversation marker for later idle ticks."""
+        if not self.track_player_conversation:
+            return None
+        return {
+            "type": self.update_session_metadata_effect_type,
+            self.session_metadata_updates_key: {
+                self.engaged_character_metadata_key: self.engaged_character_for_turn(context),
+            },
+        }
 
     def build_player_action_effect(self, context: AgentContext, input_text: str) -> Dict[str, Any]:
         return {
@@ -136,6 +167,7 @@ class TurnPipeline:
             world_service=world_service,
             character_service=character_service,
             event_log_service=event_log_service,
+            engaged_character_id=self.policy.engaged_character_for_turn(context),
         )
         processor = process_func or process_player_input
         agent_result = await processor(input_text, context)
@@ -160,6 +192,7 @@ class TurnPipeline:
         )
         agent_result.response = rendered_reaction.response
 
+        engagement_effect = self.policy.build_engagement_effect(context)
         effects_to_commit = [
             self.policy.build_player_action_effect(context, input_text),
             *([mode_update_effect] if mode_update_effect else []),
@@ -170,6 +203,8 @@ class TurnPipeline:
         ]
         if self.policy.should_record_director_event(agent_result):
             effects_to_commit.append(self.policy.build_director_world_change_effect(agent_result))
+        if engagement_effect:
+            effects_to_commit.append(engagement_effect)
 
         turn_committed_effects = await self.effect_applier.apply(
             session_id=context.session_id,
@@ -205,6 +240,7 @@ class TurnPipeline:
         world_service: Any,
         character_service: Any,
         event_log_service: Any = None,
+        engaged_character_id: Optional[str] = None,
     ) -> SimulationResult:
         try:
             return await self.simulation_pipeline.advance_due_ticks(
@@ -215,6 +251,7 @@ class TurnPipeline:
                 character_service=character_service,
                 event_log_service=event_log_service,
                 commit=True,
+                engaged_character_id=engaged_character_id,
             )
         except Exception:
             if not self.policy.suppress_simulation_errors:

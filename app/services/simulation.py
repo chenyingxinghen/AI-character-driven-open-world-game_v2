@@ -172,6 +172,7 @@ class SimulationPipelinePolicy:
     clock_world_change_kind: str = "simulation_tick"
     clock_world_change_payload_kind_key: str = "kind"
     clock_world_change_payload_tick_index_key: str = "tick_index"
+    engaged_character_metadata_key: str = "engaged_character_id"
     clock_world_change_payload_trigger_key: str = "trigger"
     clock_world_change_payload_world_time_key: str = "world_time"
     character_decay_effect_type: str = "apply_character_decay"
@@ -497,6 +498,12 @@ class SimulationPipelinePolicy:
 class NPCPlannerRuleConfig:
     default_goal: str = "rest"
     fallback_actor_name: str = "NPC"
+    # An NPC the player is currently talking to must not wander off mid-conversation.
+    respect_player_conversation: bool = True
+    conversation_stationary_templates: Tuple[str, ...] = (
+        "{actor} 留在原地，继续和你说话。",
+        "{actor} 没有走开，注意力仍在你身上。",
+    )
     move_action: str = "npc_move"
     investigate_action: str = "npc_investigate_claim"
     claim_investigation_action: str = "npc_investigate_claim"
@@ -698,6 +705,7 @@ class NPCPlanningContext:
     session_location_id: Optional[str]
     goals: List[str]
     goal: str
+    engaged_character_id: Optional[str] = None
 
 
 NPCPlanningStrategy = Callable[[NPCPlanningContext], Awaitable[Optional[List[Dict[str, Any]]]]]
@@ -719,9 +727,34 @@ class NPCPlanner:
             self._plan_goal_action,
         ]
 
-    def select_actor(self, characters: List[Any], tick_index: int) -> Any:
-        """Round-robin the acting NPC so every character gets ticks in turn."""
-        return characters[(tick_index - 1) % len(characters)]
+    def select_actor(
+        self,
+        characters: List[Any],
+        tick_index: int,
+        engaged_character_id: Optional[str] = None,
+    ) -> Any:
+        """Round-robin the acting NPC so every character gets ticks in turn.
+
+        When the player is mid-conversation, hand the tick to someone else if
+        anyone is available, so the world still moves without yanking the
+        conversation partner away.
+        """
+        candidate = characters[(tick_index - 1) % len(characters)]
+        if not (self.rule_config.respect_player_conversation and engaged_character_id):
+            return candidate
+        if self._actor_id(candidate) != engaged_character_id:
+            return candidate
+
+        for offset in range(1, len(characters)):
+            alternative = characters[(tick_index - 1 + offset) % len(characters)]
+            if self._actor_id(alternative) != engaged_character_id:
+                return alternative
+        # Engaged NPC is the only character present; _plan_goal_action keeps it put.
+        return candidate
+
+    @staticmethod
+    def _actor_id(actor: Any) -> Optional[str]:
+        return actor.get("id") if isinstance(actor, dict) else getattr(actor, "id", None)
 
     async def plan_tick(
         self,
@@ -731,12 +764,17 @@ class NPCPlanner:
         world_service: Any,
         character_service: Any,
         causality_state: Optional[Dict[str, Any]] = None,
+        engaged_character_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         characters = self._session_characters(character_service, session_id)
         if not characters:
             return []
 
-        actor = self.select_actor(characters, tick_index)
+        actor = self.select_actor(
+            characters,
+            tick_index,
+            engaged_character_id=engaged_character_id,
+        )
         actor_id = actor.get("id") if isinstance(actor, dict) else getattr(actor, "id", None)
         if not actor_id:
             return []
@@ -763,6 +801,7 @@ class NPCPlanner:
             session_location_id=session_location_id,
             goals=goals,
             goal=goal,
+            engaged_character_id=engaged_character_id,
         )
         for strategy in self.strategies:
             effects = await strategy(context)
@@ -937,7 +976,18 @@ class NPCPlanner:
             context.session_location_id,
         )
 
-        if target_location_id and target_location_id != context.current_location_id:
+        # Never relocate the NPC the player is mid-conversation with.
+        engaged = (
+            self.rule_config.respect_player_conversation
+            and context.engaged_character_id
+            and context.engaged_character_id == context.actor_id
+        )
+
+        if engaged:
+            description = self._render_conversation_stationary_description(context.actor_name, context.tick_index)
+            target_location_id = context.current_location_id
+            effects = []
+        elif target_location_id and target_location_id != context.current_location_id:
             target_name = await self._location_name(context.world_service, context.session_id, target_location_id)
             description = self._render_move_description(context.actor_name, target_name, context.goal)
             effects = [{
@@ -1314,6 +1364,13 @@ class NPCPlanner:
             goal=goal,
         )
 
+    def _render_conversation_stationary_description(self, actor_name: str, tick_index: int) -> str:
+        templates = self.rule_config.conversation_stationary_templates
+        if not templates:
+            return self._render_stationary_description(actor_name, self.rule_config.default_goal)
+        template = templates[(max(tick_index, 1) - 1) % len(templates)]
+        return self._render_template(template, actor_name=actor_name, target_name="", goal="")
+
     def _render_claim_investigation_description(self, actor_name: str, claim: Dict[str, Any]) -> str:
         return self._render_template(
             self.rule_config.claim_investigation_description_template,
@@ -1434,12 +1491,17 @@ class SimulationPipeline:
         event_log_service: Any = None,
         force_ticks: Optional[int] = None,
         commit: bool = True,
+        engaged_character_id: Optional[str] = None,
     ) -> SimulationResult:
         db = self._resolve_db(world_service, character_service)
         if not db or not hasattr(db, "get_game_session") or not db.get_game_session(session_id):
             return SimulationResult(session_id=session_id, trigger=trigger)
 
         metadata = self._session_metadata(db, session_id)
+        # The caller's live intent wins; otherwise fall back to the marker persisted
+        # last turn, which is what keeps idle heartbeat ticks from stealing the NPC.
+        if engaged_character_id is None:
+            engaged_character_id = self._persisted_engaged_character_id(metadata)
         clock = SessionClock.from_metadata(
             session_id=session_id,
             metadata=metadata,
@@ -1479,6 +1541,7 @@ class SimulationPipeline:
                 world_service=world_service,
                 character_service=character_service,
                 causal_state=causal_state,
+                engaged_character_id=engaged_character_id,
             ))
 
         clock.mark_advanced(wall_clock_now, projected_time.model_dump())
@@ -1504,6 +1567,7 @@ class SimulationPipeline:
         world_service: Any,
         character_service: Any,
         causal_state: Dict[str, Any],
+        engaged_character_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         effects: List[Dict[str, Any]] = [
             self.pipeline_policy.build_advance_time_effect(world_minutes, trigger, tick_index),
@@ -1518,6 +1582,7 @@ class SimulationPipeline:
             world_service=world_service,
             character_service=character_service,
             causality_state=causal_state,
+            engaged_character_id=engaged_character_id,
         )
         if npc_effects:
             effects.extend(npc_effects)
@@ -1618,6 +1683,10 @@ class SimulationPipeline:
     def _session_metadata(self, db: Any, session_id: str) -> Dict[str, Any]:
         session = db.get_game_session(session_id)
         return dict(getattr(session, "session_metadata", None) or {}) if session else {}
+
+    def _persisted_engaged_character_id(self, metadata: Dict[str, Any]) -> Optional[str]:
+        raw = metadata.get(self.pipeline_policy.engaged_character_metadata_key)
+        return str(raw) if raw else None
 
     def _current_game_time(self, world_service: Any, session_id: str) -> GameTime:
         if world_service and hasattr(world_service, "get_game_time"):

@@ -2,7 +2,7 @@ import { useRef, useEffect, useState } from "react"
 import { useGameStore } from "../store/gameStore"
 import { gameSocket } from "../services/websocket"
 import { cn } from "../lib/utils"
-import { Send, User, Bot, Sparkles, BookOpen } from "lucide-react"
+import { Send, User, Bot, Sparkles, BookOpen, MapPin } from "lucide-react"
 import type { FollowupAction } from "../types/game"
 import { DEFAULT_FOLLOWUP_ACTIONS, getFollowupIcon, getFollowupStyle, getFollowupText } from "../constants/followupActions"
 
@@ -114,14 +114,36 @@ export function ChatInterface() {
                     </div>
                 )}
 
-                {messages.map((msg) => (
+                {messages.map((msg) => {
+                    const systemKind = msg.role === 'system' ? String(msg.metadata?.kind || '') : ''
+                    const isPresence = systemKind === 'presence_arrived' || systemKind === 'presence_left'
+
+                    if (systemKind === 'scene_change') {
+                        return (
+                            <div key={msg.id} className="flex items-center gap-3 py-2">
+                                <div className="h-px flex-1 bg-gradient-to-r from-transparent to-purple-400/25" />
+                                <div className="flex items-center gap-2 text-[11px] text-purple-200/70 shrink-0">
+                                    <MapPin size={11} />
+                                    <span className="font-medium">{msg.content}</span>
+                                    {msg.metadata?.gameTime && (
+                                        <span className="text-white/25 font-mono">{msg.metadata.gameTime}</span>
+                                    )}
+                                </div>
+                                <div className="h-px flex-1 bg-gradient-to-l from-transparent to-purple-400/25" />
+                            </div>
+                        )
+                    }
+
+                    return (
                     <div
                         key={msg.id}
                         className={cn(
-                            "flex gap-3 max-w-[80%]",
+                            "flex gap-3",
+                            isPresence ? "max-w-full" : "max-w-[80%]",
                             msg.role === 'player' ? "ml-auto flex-row-reverse" : "mr-auto"
                         )}
                     >
+                        {isPresence ? null : (
                         <div className={cn(
                             "w-8 h-8 rounded-full flex items-center justify-center shrink-0 border border-white/10",
                             msg.role === 'player' ? "bg-purple-900/50 text-purple-200" :
@@ -132,20 +154,41 @@ export function ChatInterface() {
                                 msg.role === 'system' ? <Sparkles size={14} /> :
                                     <Bot size={14} />}
                         </div>
+                        )}
 
                         <div className={cn(
-                            "p-3 rounded-2xl text-sm leading-relaxed",
-                            msg.role === 'player' ? "bg-purple-600/20 border border-purple-500/30 text-purple-100 rounded-tr-sm" :
-                                msg.role === 'system' ? "bg-white/5 border border-white/5 text-gray-300 italic" :
-                                    "bg-blue-600/20 border border-blue-500/30 text-blue-100 rounded-tl-sm"
+                            "text-sm leading-relaxed",
+                            isPresence
+                                ? "w-full text-center text-[11px] text-white/30 py-0.5 tracking-wide"
+                                : "p-3 rounded-2xl",
+                            !isPresence && (
+                                msg.role === 'player' ? "bg-purple-600/20 border border-purple-500/30 text-purple-100 rounded-tr-sm" :
+                                    msg.role === 'system' ? "bg-white/5 border-l-2 border-purple-400/30 text-gray-300 italic" :
+                                        "bg-blue-600/20 border border-blue-500/30 text-blue-100 rounded-tl-sm"
+                            )
                         )}>
                             {msg.sender && msg.role !== 'player' && (
                                 <div className="text-xs font-bold mb-1 opacity-50 uppercase tracking-wider">{msg.sender}</div>
                             )}
-                            {msg.content}
+                            {isPresence ? `— ${msg.content} —` : msg.content}
                         </div>
                     </div>
-                ))}
+                    )
+                })}
+
+                {/* Inline thinking indicator, so waiting is visible without the sidebar */}
+                {(turnInFlight || isProcessingTurn) && (
+                    <div className="flex gap-3 mr-auto max-w-[80%]">
+                        <div className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 border border-white/10 bg-blue-900/50 text-blue-200">
+                            <Bot size={14} />
+                        </div>
+                        <div className="p-3 rounded-2xl rounded-tl-sm bg-blue-600/10 border border-blue-500/20 flex items-center gap-1.5">
+                            <span className="w-1.5 h-1.5 rounded-full bg-blue-300/70 animate-bounce [animation-delay:-0.3s]" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-blue-300/70 animate-bounce [animation-delay:-0.15s]" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-blue-300/70 animate-bounce" />
+                        </div>
+                    </div>
+                )}
             </div>
 
             {/* Action Chips */}

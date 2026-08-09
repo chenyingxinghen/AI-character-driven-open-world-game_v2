@@ -30,6 +30,7 @@ from app.core.websocket_payloads import (
     serialize_game_state,
     serialize_partial_game_state,
     serialize_recap_list,
+    serialize_scene_characters,
     serialize_scene_state,
     serialize_session_recap,
     serialize_session_load_warning,
@@ -514,11 +515,43 @@ async def send_pipeline_update(
     })
 
 
+def collect_scene_characters(
+    session_id: str,
+    location_id: str,
+    character_service,
+    policy: Optional[StatePushPolicy] = None,
+) -> list[dict]:
+    """Build the present-character roster for a scene push.
+
+    Never fatal: a roster failure must not block the scene update itself.
+    """
+    state_policy = policy or _state_push_policy
+    if not character_service:
+        return []
+    try:
+        characters = character_service.get_nearby_characters(location_id, session_id)
+        states = {}
+        for character in characters:
+            try:
+                states[character.id] = character_service.get_character_state(character.id, session_id)
+            except Exception:
+                states[character.id] = None
+        return serialize_scene_characters(
+            characters,
+            states,
+            policy=state_policy.websocket_payload_policy,
+        )
+    except Exception:
+        logger.exception(f"Failed to collect scene characters for session {session_id}")
+        return []
+
+
 async def send_scene_state(
     ws: WebSocket,
     session_id: str,
     world_service,
     policy: Optional[StatePushPolicy] = None,
+    character_service=None,
 ):
     state_policy = policy or _state_push_policy
     location = await world_service.get_current_location(session_id)
@@ -526,10 +559,26 @@ async def send_scene_state(
         return False
 
     state = world_service.get_world_state_snapshot(session_id)
+    resolved_character_service = character_service
+    if resolved_character_service is None:
+        try:
+            resolved_character_service = get_character_service()
+        except Exception:
+            resolved_character_service = None
     await manager.send_message(
         ws,
         state_policy.scene_update_message_type,
-        serialize_scene_state(location, state, policy=state_policy.websocket_payload_policy),
+        serialize_scene_state(
+            location,
+            state,
+            policy=state_policy.websocket_payload_policy,
+            characters=collect_scene_characters(
+                session_id,
+                location.id,
+                resolved_character_service,
+                policy=state_policy,
+            ),
+        ),
     )
     return True
 
@@ -627,7 +676,7 @@ async def advance_simulation_and_push(
         return result
 
     await send_world_events_for_effects(ws, result.committed_effects)
-    await send_scene_state(ws, session_id, world_service)
+    await send_scene_state(ws, session_id, world_service, character_service=character_service)
     return result
 
 

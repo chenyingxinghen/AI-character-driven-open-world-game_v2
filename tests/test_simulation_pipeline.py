@@ -324,6 +324,75 @@ class NPCPlannerVocabularyTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(destination, "gate")
 
+    async def test_engaged_npc_is_not_relocated_mid_conversation(self):
+        planner = NPCPlanner()
+        db = StubDB(goals=["investigate the market"])
+        world = StubWorld(db)
+        character_service = StubCharacters(db)
+
+        moving = await planner.plan_tick(
+            session_id="s1",
+            tick_index=1,
+            world_time={"day": 1, "hour": 9},
+            world_service=world,
+            character_service=character_service,
+            engaged_character_id=None,
+        )
+        self.assertTrue(
+            any(effect.get("type") == "update_character_location" for effect in moving),
+            "baseline: a free NPC should be able to move",
+        )
+
+        staying = await planner.plan_tick(
+            session_id="s1",
+            tick_index=1,
+            world_time={"day": 1, "hour": 9},
+            world_service=world,
+            character_service=character_service,
+            engaged_character_id="elder",
+        )
+        self.assertFalse(
+            any(effect.get("type") == "update_character_location" for effect in staying),
+            "the NPC the player is talking to must not walk away",
+        )
+        self.assertTrue(staying, "the engaged NPC should still produce a stationary action")
+
+    async def test_conversation_guard_can_be_disabled_by_rule_config(self):
+        planner = NPCPlanner(rule_config=NPCPlannerRuleConfig(respect_player_conversation=False))
+        db = StubDB(goals=["investigate the market"])
+        world = StubWorld(db)
+        character_service = StubCharacters(db)
+
+        effects = await planner.plan_tick(
+            session_id="s1",
+            tick_index=1,
+            world_time={"day": 1, "hour": 9},
+            world_service=world,
+            character_service=character_service,
+            engaged_character_id="elder",
+        )
+
+        self.assertTrue(
+            any(effect.get("type") == "update_character_location" for effect in effects),
+            "with the guard disabled the old behaviour returns",
+        )
+
+    def test_select_actor_hands_the_tick_to_someone_else_when_engaged(self):
+        planner = NPCPlanner()
+        characters = [
+            SimpleNamespace(id="elder", name="Elder"),
+            SimpleNamespace(id="guard", name="Guard"),
+        ]
+
+        # tick_index 1 would normally pick "elder"; the guard should take the turn instead.
+        actor = planner.select_actor(characters, 1, engaged_character_id="elder")
+        self.assertEqual(actor.id, "guard")
+
+        # With nobody else present the engaged NPC is still returned, and the
+        # movement guard in _plan_goal_action keeps it stationary.
+        only = planner.select_actor([characters[0]], 1, engaged_character_id="elder")
+        self.assertEqual(only.id, "elder")
+
     def test_expanded_vocabularies_cover_more_phrasings(self):
         config = NPCPlannerRuleConfig()
         for phrase in ("逃离", "flee", "远离"):

@@ -7,7 +7,7 @@ import { cn } from "../lib/utils"
 
 type ReplayView = "turns" | "timeline"
 
-export function ReplayLedger() {
+export function ReplayLedger({ embedded = false }: { embedded?: boolean }) {
     const {
         sessionId,
         replayTimeline,
@@ -32,12 +32,15 @@ export function ReplayLedger() {
     const hasReplay = replayTurns.length > 0 || replayTimeline.length > 0
 
     return (
-        <div className="bg-white/5 rounded-xl p-4 border border-white/10 space-y-4">
+        <div className={embedded ? "space-y-3" : "bg-white/5 rounded-xl p-4 border border-white/10 space-y-4"}>
             <div className="flex items-center justify-between gap-3">
-                <h3 className="text-[10px] uppercase tracking-[0.2em] text-white/40 font-bold flex items-center gap-2">
-                    <History size={14} className="text-cyan-400" />
-                    Replay Ledger
-                </h3>
+                {!embedded && (
+                    <h3 className="text-[10px] uppercase tracking-[0.2em] text-white/40 font-bold flex items-center gap-2">
+                        <History size={14} className="text-cyan-400" />
+                        回放记录
+                    </h3>
+                )}
+                {embedded && <span className="text-[10px] text-white/30">共 {replayTurns.length} 回合</span>}
                 <button
                     onClick={refreshReplay}
                     disabled={!sessionId || !isConnected || replayLoading}

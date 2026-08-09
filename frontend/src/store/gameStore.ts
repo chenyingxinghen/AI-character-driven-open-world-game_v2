@@ -33,6 +33,10 @@ interface GameStore {
     worldState: WorldState | null;
     setWorldState: (state: WorldState | null) => void;
 
+    // UI: collapsed sidebar panels, keyed by panel id (true = collapsed)
+    collapsedPanels: Record<string, boolean>;
+    togglePanel: (id: string, defaultOpen: boolean) => void;
+
     // Pipeline
     pipelineSteps: PipelineStep[];
     turnInFlight: boolean;
@@ -136,6 +140,13 @@ export const useGameStore = create<GameStore>()(
             worldState: null,
             setWorldState: (state) => set({ worldState: state }),
 
+            collapsedPanels: {},
+            togglePanel: (id, defaultOpen) => set((state) => {
+                const stored = state.collapsedPanels[id];
+                const isOpen = stored === undefined ? defaultOpen : !stored;
+                return { collapsedPanels: { ...state.collapsedPanels, [id]: isOpen } };
+            }),
+
             pipelineSteps: DEFAULT_STEPS,
             turnInFlight: false,
             setPipelineSteps: (steps) => set({ pipelineSteps: steps }),
@@ -215,6 +226,7 @@ export const useGameStore = create<GameStore>()(
                 sessionRecaps: state.sessionRecaps,
                 sessionSummary: state.sessionSummary,
                 storyOutline: state.storyOutline,
+                collapsedPanels: state.collapsedPanels,
             }),
         }
     )

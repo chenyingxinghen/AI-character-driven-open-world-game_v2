@@ -14,6 +14,7 @@ from app.core.websocket_payloads import (
     serialize_game_state,
     serialize_partial_game_state,
     serialize_recap_list,
+    serialize_scene_characters,
     serialize_scene_state,
     serialize_session_recap,
     serialize_session_load_warning,
@@ -162,6 +163,85 @@ class WebSocketPayloadTests(unittest.TestCase):
         self.assertEqual(payload["sky"], "clear")
         self.assertEqual(payload["mood"], "calm")
         self.assertEqual(payload["clock"]["label"], "Day 1, 09:30")
+        self.assertEqual(payload["characters"], [])
+
+    def test_serialize_scene_characters_includes_emotion_and_last_action(self):
+        characters = [
+            SimpleNamespace(id="c1", name="Mira", description="A quiet herbalist."),
+            SimpleNamespace(id="c2", name="Talon", description="A restless guard."),
+        ]
+        states = {
+            "c1": SimpleNamespace(
+                emotional_state=SimpleNamespace(get_dominant_emotion=lambda: "sadness"),
+                last_action="整理草药架",
+            ),
+            # c2 intentionally has no state to prove the roster degrades gracefully.
+        }
+
+        roster = serialize_scene_characters(characters, states)
+
+        self.assertEqual(len(roster), 2)
+        self.assertEqual(roster[0]["id"], "c1")
+        self.assertEqual(roster[0]["name"], "Mira")
+        self.assertEqual(roster[0]["dominant_emotion"], "sadness")
+        self.assertEqual(roster[0]["last_action"], "整理草药架")
+        self.assertEqual(roster[1]["name"], "Talon")
+        self.assertIsNone(roster[1]["dominant_emotion"])
+        self.assertIsNone(roster[1]["last_action"])
+
+    def test_serialize_scene_characters_respects_policy_keys(self):
+        characters = [SimpleNamespace(id="c1", name="Mira", description="A quiet herbalist.")]
+        states = {
+            "c1": SimpleNamespace(
+                emotional_state=SimpleNamespace(get_dominant_emotion=lambda: "anger"),
+                last_action="摔门而去",
+            )
+        }
+
+        roster = serialize_scene_characters(
+            characters,
+            states,
+            policy=WebSocketPayloadPolicy(
+                scene_character_id_key="cid",
+                scene_character_name_key="label",
+                scene_character_description_key="bio",
+                scene_character_emotion_key="mood",
+                scene_character_last_action_key="doing",
+            ),
+        )
+
+        self.assertEqual(roster[0]["cid"], "c1")
+        self.assertEqual(roster[0]["label"], "Mira")
+        self.assertEqual(roster[0]["bio"], "A quiet herbalist.")
+        self.assertEqual(roster[0]["mood"], "anger")
+        self.assertEqual(roster[0]["doing"], "摔门而去")
+
+    def test_serialize_scene_state_embeds_supplied_roster(self):
+        location = SimpleNamespace(
+            id="square",
+            name="Town Square",
+            description="A calm plaza.",
+            region="town",
+            connections=["market"],
+            atmosphere="calm",
+        )
+        state = SimpleNamespace(
+            weather=SimpleNamespace(value="clear"),
+            atmosphere="still",
+            game_time=SimpleNamespace(
+                day=1, hour=9, minute=30, year=1,
+                season=SimpleNamespace(value="spring"),
+                format_time=lambda: "Day 1, 09:30",
+            ),
+        )
+
+        payload = serialize_scene_state(
+            location,
+            state,
+            characters=[{"id": "c1", "name": "Mira"}],
+        )
+
+        self.assertEqual(payload["characters"], [{"id": "c1", "name": "Mira"}])
 
     def test_serialize_partial_game_state(self):
         game_time = SimpleNamespace(

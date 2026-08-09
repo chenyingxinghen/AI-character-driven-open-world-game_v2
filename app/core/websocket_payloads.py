@@ -46,6 +46,12 @@ class WebSocketPayloadPolicy:
     game_time_season_key: str = "season"
     game_time_year_key: str = "year"
     game_time_formatted_key: str = "formatted"
+    scene_characters_key: str = "characters"
+    scene_character_id_key: str = "id"
+    scene_character_name_key: str = "name"
+    scene_character_description_key: str = "description"
+    scene_character_emotion_key: str = "dominant_emotion"
+    scene_character_last_action_key: str = "last_action"
 
     def location_display_name(self, location_id: str) -> str:
         if location_id == self.unknown_location_id:
@@ -65,13 +71,50 @@ def serialize_game_time(state: Any, policy: Optional[WebSocketPayloadPolicy] = N
     }
 
 
+def serialize_scene_character(
+    character: Any,
+    state: Any = None,
+    policy: Optional[WebSocketPayloadPolicy] = None,
+) -> Dict[str, Any]:
+    """Serialize one present character for the scene roster."""
+    payload_policy = policy or WebSocketPayloadPolicy()
+    dominant_emotion = None
+    last_action = None
+    if state is not None:
+        emotional_state = getattr(state, "emotional_state", None)
+        if emotional_state is not None:
+            dominant_emotion = emotional_state.get_dominant_emotion()
+        last_action = getattr(state, "last_action", None)
+    return {
+        payload_policy.scene_character_id_key: character.id,
+        payload_policy.scene_character_name_key: character.name,
+        payload_policy.scene_character_description_key: character.description,
+        payload_policy.scene_character_emotion_key: dominant_emotion,
+        payload_policy.scene_character_last_action_key: last_action,
+    }
+
+
+def serialize_scene_characters(
+    characters: Any,
+    states: Optional[Dict[str, Any]] = None,
+    policy: Optional[WebSocketPayloadPolicy] = None,
+) -> List[Dict[str, Any]]:
+    resolved_states = states or {}
+    return [
+        serialize_scene_character(character, resolved_states.get(character.id), policy=policy)
+        for character in characters or []
+    ]
+
+
 def serialize_scene_state(
     location: Any,
     state: Any,
     policy: Optional[WebSocketPayloadPolicy] = None,
+    characters: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     payload_policy = policy or WebSocketPayloadPolicy()
     return {
+        payload_policy.scene_characters_key: characters or [],
         payload_policy.scene_id_key: location.id,
         payload_policy.scene_title_key: location.name,
         payload_policy.scene_description_key: location.description,

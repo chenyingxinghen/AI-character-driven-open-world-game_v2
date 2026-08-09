@@ -25,20 +25,21 @@ const ListItem = ({ children }: { children: React.ReactNode }) => (
   </li>
 )
 
-export function StoryOutline() {
+export function StoryOutline({ embedded = false }: { embedded?: boolean }) {
   const { storyOutline } = useGameStore()
   const [expandedAct, setExpandedAct] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<'overview' | 'acts' | 'beats'>('overview')
 
   if (!storyOutline) {
     return (
-      <div className="bg-white/5 rounded-xl p-4 border border-white/10">
-        <h3 className="text-[10px] uppercase tracking-[0.2em] text-white/40 font-bold mb-4 flex items-center gap-2">
-          <BookOpen size={14} className="text-purple-400" /> 故事大纲
-        </h3>
-        <div className="p-6 text-center border-2 border-dashed border-white/5 rounded-xl">
-          <BookOpen size={32} className="mx-auto text-white/10 mb-3" />
-          <p className="text-white/30 text-xs">暂无故事大纲</p>
+      <div className={embedded ? "" : "bg-white/5 rounded-xl p-4 border border-white/10"}>
+        {!embedded && (
+          <h3 className="text-[10px] uppercase tracking-[0.2em] text-white/40 font-bold mb-4 flex items-center gap-2">
+            <BookOpen size={14} className="text-purple-400" /> 故事主线
+          </h3>
+        )}
+        <div className="py-4 text-center text-white/25 text-[11px] italic">
+          故事主线尚未生成
         </div>
       </div>
     )
@@ -253,13 +254,15 @@ export function StoryOutline() {
   }
 
   return (
-    <div className="bg-white/5 rounded-xl p-4 border border-white/10">
+    <div className={embedded ? "" : "bg-white/5 rounded-xl p-4 border border-white/10"}>
       <div className="flex items-center justify-between mb-4">
-        <h3 className="text-[10px] uppercase tracking-[0.2em] text-white/40 font-bold flex items-center gap-2">
-          <BookOpen size={14} className="text-purple-400" /> 故事大纲
-        </h3>
-        <div className="text-[9px] px-2 py-1 rounded-full bg-purple-500/20 text-purple-300 font-bold uppercase tracking-wider">
-          Act {storyOutline.currentAct}
+        {!embedded && (
+          <h3 className="text-[10px] uppercase tracking-[0.2em] text-white/40 font-bold flex items-center gap-2">
+            <BookOpen size={14} className="text-purple-400" /> 故事主线
+          </h3>
+        )}
+        <div className="text-[9px] px-2 py-1 rounded-full bg-purple-500/20 text-purple-300 font-bold tracking-wider">
+          第 {storyOutline.currentAct} 幕
         </div>
       </div>
 

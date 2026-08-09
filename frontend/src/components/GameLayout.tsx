@@ -23,12 +23,11 @@ export function GameLayout({ children, sidebar }: GameLayoutProps) {
                         <span className="font-bold text-lg tracking-tight bg-gradient-to-r from-purple-400 to-blue-400 bg-clip-text text-transparent">
                             AETHER CORE
                         </span>
-                        <span className="text-xs px-2 py-0.5 rounded-full bg-white/5 text-white/40 border border-white/5">V2.0</span>
                     </div>
                     <div className="flex items-center gap-4 text-xs">
                         <div className={cn("flex items-center gap-1.5", isConnected ? "text-green-400" : "text-red-400")}>
                             <div className={cn("w-2 h-2 rounded-full", isConnected ? "bg-green-400 animate-pulse" : "bg-red-400")} />
-                            {isConnected ? "SYSTEM ONLINE" : "DISCONNECTED"}
+                            {isConnected ? "已连接" : "连接中断"}
                         </div>
                     </div>
                 </header>

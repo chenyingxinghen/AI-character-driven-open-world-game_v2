@@ -1,12 +1,14 @@
 import { useGameStore } from "../store/gameStore"
 import { CheckCircle2, Circle, Loader2, AlertCircle, Clock3 } from "lucide-react"
 
-export function PipelineStatus() {
+export function PipelineStatus({ embedded = false }: { embedded?: boolean }) {
     const { pipelineSteps } = useGameStore()
 
     return (
-        <div className="bg-white/5 rounded-xl p-4 border border-white/10 space-y-4">
-            <h3 className="text-[10px] uppercase tracking-[0.2em] text-white/40 font-bold mb-2">Aether Pipeline</h3>
+        <div className={embedded ? "" : "bg-white/5 rounded-xl p-4 border border-white/10 space-y-4"}>
+            {!embedded && (
+                <h3 className="text-[10px] uppercase tracking-[0.2em] text-white/40 font-bold mb-2">回合流水线</h3>
+            )}
             <div className="space-y-3">
                 {pipelineSteps.map((step) => (
                     <div key={step.id} className="flex items-center gap-3">

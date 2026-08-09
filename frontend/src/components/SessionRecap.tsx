@@ -4,23 +4,27 @@ import { BookOpen, Clock, Users, MapPin, ChevronDown, ChevronUp, Sparkles } from
 import { cn } from '../lib/utils';
 import { type CharacterDevelopment, type SessionRecap as SessionRecapData, type SessionSummary } from '../types/game';
 
-export function SessionRecap() {
+export function SessionRecap({ embedded = false }: { embedded?: boolean }) {
     const { sessionRecaps, sessionSummary } = useGameStore();
     const [expandedRecapId, setExpandedRecapId] = useState<string | null>(null);
     const [activeTab, setActiveTab] = useState<'recaps' | 'summary'>('recaps');
 
     if (sessionRecaps.length === 0 && !sessionSummary) {
         return (
-            <div className="bg-white/5 rounded-xl p-6 border border-white/10 text-center">
-                <BookOpen className="w-12 h-12 text-white/20 mx-auto mb-3" />
-                <p className="text-white/40 text-sm">暂无前情提要</p>
-                <p className="text-white/20 text-xs mt-1">游戏进行一段时间后将自动生成</p>
+            <div className={cn("text-center", embedded ? "py-4" : "bg-white/5 rounded-xl p-6 border border-white/10")}>
+                <p className="text-white/30 text-[11px] italic">暂无前情提要</p>
+                <p className="text-white/20 text-[10px] mt-1">游戏进行一段时间后将自动生成</p>
             </div>
         );
     }
 
     return (
-        <div className="bg-gradient-to-b from-slate-900/50 to-slate-950/50 rounded-xl border border-white/10 overflow-hidden">
+        <div className={cn(
+            "overflow-hidden",
+            embedded
+                ? "rounded-lg border border-white/5"
+                : "bg-gradient-to-b from-slate-900/50 to-slate-950/50 rounded-xl border border-white/10"
+        )}>
             {/* Header Tabs */}
             <div className="flex border-b border-white/10">
                 <button

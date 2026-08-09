@@ -1,5 +1,5 @@
 import { useGameStore } from '../store/gameStore';
-import { type CharacterDevelopment, type LogRole, type WebSocketMessage } from '../types/game';
+import { type CharacterDevelopment, type LogRole, type ScenePresence, type WebSocketMessage } from '../types/game';
 import { CHARACTER_RESPONSE_TYPES, LOG_ROLES } from '../constants/messages';
 import {
     HEARTBEAT_INTERVAL_MS,
@@ -288,16 +288,68 @@ class GameSocket {
     }
 
     private handleSceneUpdate(msg: WebSocketMessage, store: GameStoreSnapshot) {
+        const previous = store.worldState;
+        const nextLocationId = msg.payload.id || msg.payload.title || "unknown";
+        const characters: ScenePresence[] = msg.payload.characters || [];
+
+        if (previous && previous.current_location_id === nextLocationId) {
+            // Same place: report who came and went.
+            this.announcePresenceChanges(previous.characters || [], characters, store);
+        } else if (previous && msg.payload.title) {
+            // Moved: drop a scene marker so the log reads as chapters, not one stream.
+            store.addMessage({
+                id: crypto.randomUUID(),
+                role: 'system',
+                content: msg.payload.title,
+                timestamp: Date.now(),
+                metadata: {
+                    kind: 'scene_change',
+                    gameTime: msg.payload.game_time?.formatted,
+                },
+            });
+        }
+
         store.setWorldState({
-            current_location_id: msg.payload.id || msg.payload.title || "unknown",
+            current_location_id: nextLocationId,
             location_name: msg.payload.title,
             location_description: msg.payload.description,
             game_time: msg.payload.game_time || store.worldState?.game_time || { day: 1, hour: 12, minute: 0, season: 'Spring', year: 1 },
             weather: msg.payload.weather || 'Clear',
             atmosphere: msg.payload.atmosphere || 'Neutral',
             region: msg.payload.region || store.worldState?.region,
-            connections: msg.payload.connections || []
+            connections: msg.payload.connections || [],
+            characters,
         });
+    }
+
+    private announcePresenceChanges(
+        before: ScenePresence[],
+        after: ScenePresence[],
+        store: GameStoreSnapshot,
+    ) {
+        const beforeIds = new Set(before.map((c) => c.id));
+        const afterIds = new Set(after.map((c) => c.id));
+        const arrived = after.filter((c) => !beforeIds.has(c.id));
+        const left = before.filter((c) => !afterIds.has(c.id));
+
+        for (const character of arrived) {
+            store.addMessage({
+                id: crypto.randomUUID(),
+                role: 'system',
+                content: `${character.name} 来到了这里。`,
+                timestamp: Date.now(),
+                metadata: { kind: 'presence_arrived', characterId: character.id },
+            });
+        }
+        for (const character of left) {
+            store.addMessage({
+                id: crypto.randomUUID(),
+                role: 'system',
+                content: `${character.name} 离开了。`,
+                timestamp: Date.now(),
+                metadata: { kind: 'presence_left', characterId: character.id },
+            });
+        }
     }
 
     private handleGameStateUpdate(msg: WebSocketMessage, store: GameStoreSnapshot) {
@@ -361,12 +413,13 @@ class GameSocket {
     }
 
     private handleWorldEvent(msg: WebSocketMessage, store: GameStoreSnapshot) {
+        const eventPayload = msg.payload.payload || {};
         store.addMessage({
             id: crypto.randomUUID(),
             role: 'system',
-            content: `[EVENT] ${msg.payload.description}`,
+            content: msg.payload.description,
             timestamp: Date.now(),
-            metadata: msg.payload.payload || {}
+            metadata: { ...eventPayload, kind: eventPayload.kind || 'world_event' }
         });
         if (store.sessionId) {
             this.send('request_replay_turns', { sessionId: store.sessionId, limit: 80 });
