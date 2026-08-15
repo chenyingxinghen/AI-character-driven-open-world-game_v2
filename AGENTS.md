@@ -71,6 +71,12 @@ python项目。项目环境：./.venv
 
 &#x20; 这让玩家行动不再是唯一的世界驱动力，而只是世界中的一个输入源。
 
+&#x20; 注意：只有走确定性 GameActionService 的对话回合才会进入 WorldTurnService 的社会因果层；
+&#x20; 走 agent 的回合不会产生 claim / contradiction / belief。意图置信度需达到 80 才会短路到确定性分支，
+&#x20; 因此"点名说话"必须能被识别。`intent.py` 在 compound/interaction 分支之前先跑两条规则：
+&#x20; `_match_direct_address`（"伊恩，你偷了钥匙吗？" — 开头的角色名加称呼分隔符，最长名优先，
+&#x20; 简称只在唯一匹配时接受）和 `_character_from_seek_target`（"去找伊恩" — 目的地是人而不是地点）。
+
 
 
 &#x20; 2. 世界自转管线

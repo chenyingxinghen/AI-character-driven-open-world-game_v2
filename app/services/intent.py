@@ -140,6 +140,12 @@ class IntentClassificationPolicy:
     dialogue_implicit_target_confidence: int = 75
     dialogue_ambiguous_confidence: int = 70
     addressed_question_confidence: int = 82
+    direct_address_confidence: int = 88
+    seek_character_confidence: int = 85
+    direct_address_separators: Tuple[str, ...] = ("，", ",", "、", "：", ":", "!", "！", "?", "？", " ")
+    min_short_address_length: int = 2
+    max_short_address_length: int = 12
+    seek_character_prefix_pattern: str = r"^(找|寻找|尋找|去找|见|見|会见|會見|拜访|拜訪|看望|find|seek|meet|visit)\s*"
     information_query_confidence: int = 80
     interaction_confidence: int = 75
     fallback_dialogue_target_confidence: int = 80
@@ -308,6 +314,9 @@ class IntentService:
         )
         self.movement_target_suffix_re = self.classification_policy.compile_pattern(
             self.classification_policy.movement_target_suffix_pattern
+        )
+        self.seek_character_prefix_re = self.classification_policy.compile_pattern(
+            self.classification_policy.seek_character_prefix_pattern
         )
         self.character_creation_extract_re = self.classification_policy.compile_pattern(
             self.classification_policy.character_creation_extract_pattern
@@ -549,6 +558,44 @@ class IntentService:
                     *([] if target_character or not status_target else ["implicit_nearby_target"]),
                     *(["ambiguous_character_target"] if not status_target else []),
                 ],
+            )
+
+        # Addressing an NPC by name is speech, even when the sentence also contains a verb
+        # that would otherwise read as interaction or movement ("伊恩，你拿走了钥匙吗？").
+        direct_address_character = self._match_direct_address(
+            text,
+            [*nearby_characters, *session_characters],
+        )
+        if direct_address_character:
+            return self._result(
+                text,
+                "speech",
+                "dialogue",
+                self.classification_policy.direct_address_confidence,
+                base_metadata,
+                target_character=direct_address_character,
+                hints=["dialogue", "direct_address"],
+                is_direct_speech=True,
+                sub_actions=sub_actions,
+            )
+
+        # "去找<角色>" reads as movement, but the destination is a person: talk to them
+        # instead of searching for a location literally named "找<角色>".
+        seek_character = self._character_from_seek_target(
+            target_location,
+            [*nearby_characters, *session_characters],
+        )
+        if seek_character:
+            return self._result(
+                text,
+                "speech",
+                "dialogue",
+                self.classification_policy.seek_character_confidence,
+                base_metadata,
+                target_character=seek_character,
+                hints=["dialogue", "seek_character"],
+                is_direct_speech=True,
+                sub_actions=sub_actions,
             )
 
         primary_sub_action = sub_actions[0] if len(sub_actions) > 1 else None
@@ -896,6 +943,74 @@ class IntentService:
         if len(nearby_characters) != 1:
             return None
         return getattr(nearby_characters[0], "id", None)
+
+    def _match_direct_address(self, text: str, characters: List[Any]) -> Optional[str]:
+        """Resolve "<角色名>，你……" — addressing an NPC by name is talking to them.
+
+        Only a name at the very start followed by an address separator counts, so a
+        mid-sentence mention ("我攻击伊恩") is not mistaken for speech.
+        """
+        stripped = (text or "").strip()
+        if not stripped:
+            return None
+        normalized = stripped.lower()
+        best_id: Optional[str] = None
+        best_length = 0
+        for char in characters:
+            char_id = getattr(char, "id", "") or ""
+            name = getattr(char, "name", "") or ""
+            for token in (name, char_id):
+                token = (token or "").strip().lower()
+                if not token or not normalized.startswith(token):
+                    continue
+                remainder = normalized[len(token):]
+                if remainder and remainder[0] not in self.classification_policy.direct_address_separators:
+                    continue
+                # Longest matching name wins, so "伊恩·苔痕" beats a shorter "伊恩".
+                if len(token) > best_length:
+                    best_id, best_length = char_id, len(token)
+        if best_id:
+            return best_id
+        return self._match_short_direct_address(normalized, characters)
+
+    def _match_short_direct_address(self, normalized: str, characters: List[Any]) -> Optional[str]:
+        """Resolve "伊恩，你……" — players address NPCs by a short form of their name.
+
+        Only accepted when the leading segment prefixes exactly one known character, so an
+        ambiguous nickname is left to the regular classification path.
+        """
+        separators = self.classification_policy.direct_address_separators
+        cut = next(
+            (index for index, char in enumerate(normalized) if char in separators),
+            -1,
+        )
+        if cut < self.classification_policy.min_short_address_length:
+            return None
+        lead = normalized[:cut].strip()
+        if not lead or len(lead) > self.classification_policy.max_short_address_length:
+            return None
+
+        matches = {
+            getattr(char, "id", "")
+            for char in characters
+            if (getattr(char, "name", "") or "").strip().lower().startswith(lead)
+            or (getattr(char, "id", "") or "").strip().lower().startswith(lead)
+        }
+        matches.discard("")
+        return next(iter(matches)) if len(matches) == 1 else None
+
+    def _character_from_seek_target(
+        self,
+        target_location: Optional[str],
+        characters: List[Any],
+    ) -> Optional[str]:
+        """Resolve "去找<角色>" — a movement phrase whose target is a person, not a place."""
+        if not target_location:
+            return None
+        candidate = self.seek_character_prefix_re.sub("", target_location.strip())
+        if not candidate or candidate == target_location.strip():
+            return None
+        return self._match_character(candidate.lower(), characters)
 
     def _is_addressed_question(self, text: str) -> bool:
         normalized = text.lower()
