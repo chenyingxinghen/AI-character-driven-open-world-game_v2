@@ -201,6 +201,13 @@ python项目。项目环境：./.venv
 
 &#x20; - incident 带 involved\_character\_ids 和 location\_id，后续 tick 由 NPCPlanner 的 incident 策略推进
 
+&#x20; 写入之外还有读回：`app/services/causal_digest.py` 的 `CausalDigestService` 把这些结构化状态渲染成提示词文本，
+&#x20; 让持有 belief 的角色真的能照着它说话。`character_digest` 只取该角色自己的 belief / help debt / 牵连到它的 incident，
+&#x20; 把 confidence 映射成自然语言档位，并把 doubted 的 belief 标成"开始动摇"；`session_digest` 给旁白列出未决 incident。
+&#x20; `ContextBuilderService` 在 `build_dialogue_context` 注入前者（字段 `causal_digest`，再传给 `get_character_response_prompt`），
+&#x20; 在 `build_agent_context` 注入后者。它只复述结构化状态已经承认的内容，不发明世界事实；
+&#x20; 读取因果状态失败时退化成空文本，不会让一个回合中断。
+
 
 
 &#x20; 5. NPC 自主层

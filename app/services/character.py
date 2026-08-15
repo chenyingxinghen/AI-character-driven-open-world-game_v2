@@ -721,11 +721,13 @@ class CharacterService:
         recent_dialogue = []
         session_summary = None
         latest_recap = None
+        causal_digest = None
         if context:
             dialogue_context_text = context.get("dialogue_context_text", "") or ""
             recent_dialogue = context.get("recent_dialogue") or []
             session_summary = context.get("session_summary")
             latest_recap = context.get("latest_recap")
+            causal_digest = context.get("causal_digest")
             available_locations = context.get("available_locations") or []
             nearby_characters = self._dialogue_reference_characters(
                 character_id,
@@ -767,6 +769,7 @@ class CharacterService:
             last_spoken=state.last_spoken,
             available_locations=available_locations,
             nearby_characters=nearby_characters,
+            causal_digest=causal_digest,
         )
 
         try:

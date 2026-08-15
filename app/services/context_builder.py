@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
+from app.services.causal_digest import CausalDigestService
+from app.services.causality import CausalityService
 from app.services.database import DatabaseService
 from app.services.reaction_renderer import ReactionRenderer
 
@@ -40,6 +42,8 @@ class ContextBuilderPolicy:
     playable_option_template: str = "{index}. {text}"
     game_action_result_key: str = "game_action_result"
     followup_actions_key: str = "followup_actions"
+    causal_digest_enabled: bool = True
+    session_causal_digest_enabled: bool = True
     default_agent_recent_event_limit: int = 8
     default_dialogue_recent_event_limit: int = 12
     latest_recap_limit: int = 1
@@ -70,10 +74,14 @@ class ContextBuilderService:
         dialogue_extractors: Optional[Dict[str, ContextDialogueExtractor]] = None,
         playable_action_extractors: Optional[Dict[str, PlayableActionExtractor]] = None,
         reaction_renderer: Optional[ReactionRenderer] = None,
+        causality_service: Optional[CausalityService] = None,
+        causal_digest_service: Optional[CausalDigestService] = None,
         policy: Optional[ContextBuilderPolicy] = None,
     ):
         self.db = db or DatabaseService.get_instance()
         self.policy = policy or ContextBuilderPolicy()
+        self.causality_service = causality_service or CausalityService()
+        self.causal_digest_service = causal_digest_service or CausalDigestService()
         self._session_cache: Dict[str, SessionContextSnapshot] = {}
         self.event_renderers: Dict[str, ContextEventRenderer] = self._default_event_renderers()
         if event_renderers:
@@ -148,6 +156,7 @@ class ContextBuilderService:
         return "\n".join(
             part for part in [
                 base_text,
+                self._session_causal_digest(session_id),
                 f"{self.policy.agent_current_input_header}\n{current_input.strip()}",
             ] if part
         )
@@ -168,6 +177,9 @@ class ContextBuilderService:
         recent_dialogue = self._extract_character_dialogue(events, character_id)
         session_summary = self._get_session_summary_text(session_id)
         latest_recap = self._get_latest_recap_text(session_id)
+        causal_digest = self._character_causal_digest(session_id, character_id)
+        # The digest is deliberately kept out of ``dialogue_context_text``: that text seeds
+        # memory retrieval, and restating current beliefs there would skew the memory query.
         dialogue_context_text = "\n".join(
             part for part in [
                 session_summary,
@@ -181,8 +193,29 @@ class ContextBuilderService:
             "recent_dialogue": recent_dialogue,
             "session_summary": session_summary,
             "latest_recap": latest_recap,
+            "causal_digest": causal_digest,
             "dialogue_context_text": dialogue_context_text,
         }
+
+    def _character_causal_digest(self, session_id: str, character_id: str) -> str:
+        """What this character believes/owes, so the speaker can act on structured truth."""
+        if not self.policy.causal_digest_enabled:
+            return ""
+        return self.causal_digest_service.character_digest(
+            self._load_causal_state(session_id),
+            character_id,
+        )
+
+    def _session_causal_digest(self, session_id: str) -> str:
+        if not self.policy.session_causal_digest_enabled:
+            return ""
+        return self.causal_digest_service.session_digest(self._load_causal_state(session_id))
+
+    def _load_causal_state(self, session_id: str) -> Dict[str, Any]:
+        try:
+            return self.causality_service.load_state(self.db, session_id)
+        except Exception:  # pragma: no cover - context must never break a turn
+            return {}
 
     def _compose_session_brief(self, session_id: str, events: List[Any]) -> str:
         ordered_events = list(reversed(events))
